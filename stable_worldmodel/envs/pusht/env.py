@@ -535,13 +535,27 @@ class PushT(gym.Env):
         pos_block = state[2:4]
         rot_block = state[4]
         vel_block = tuple(state[-2:]) if len(state) == 7 else (0.0, 0.0)
+
+        # A contact leaves a penetration correction that the solver applies
+        # one step later, wherever the bodies are by then. Use it up before
+        # placing them. With collision_bias = 1 this step starts no new one.
+        collision_bias = self.space.collision_bias
+        self.space.collision_bias = 1.0
+        self.space.step(self.dt)
+        self.space.collision_bias = collision_bias
+
         self.agent.velocity = vel_block
         self.agent.position = pos_agent
         self.block.angle = rot_block
         self.block.position = pos_block
+        # the state holds no block velocity, so the block starts at rest
+        self.block.velocity = (0.0, 0.0)
+        self.block.angular_velocity = 0.0
 
-        # Run physics to take effect
-        self.space.step(self.dt)
+        # Re-index instead of stepping physics: a step would move the agent
+        # by velocity * dt, away from the state that was asked for.
+        self.space.reindex_shapes_for_body(self.agent)
+        self.space.reindex_shapes_for_body(self.block)
 
     def _set_goal_state(self, goal_state):
         self.goal_state = goal_state

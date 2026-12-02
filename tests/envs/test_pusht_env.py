@@ -54,3 +54,44 @@ def test_pusht_eval_state_respects_block_shape_rotation_symmetry(
 
     assert bool(success) is expected_success
     assert distance == pytest.approx(expected_distance)
+
+
+def test_pusht_set_state_gives_back_the_exact_state():
+    # several of these seeds sample a start where the agent overlaps the block
+    state = np.array([100.0, 100.0, 300.0, 300.0, 0.7, 150.0, -80.0])
+    env = PushT()
+    try:
+        for seed in range(40):
+            env.reset(seed=seed)
+            env._set_state(state)
+            np.testing.assert_allclose(env._get_obs(), state, atol=1e-9)
+    finally:
+        env.close()
+
+
+@pytest.mark.parametrize('agent_x', [200.0, 227.7])
+def test_pusht_rollout_after_set_state_ignores_what_came_before(agent_x):
+    # 200: agent 25 px left of the block; 227.7: agent about 2 px into it
+    state = np.array([agent_x, 315.0, 300.0, 300.0, 0.3, 0.0, 0.0])
+    env = PushT()
+    try:
+        end_states = []
+        for seed in range(40):
+            env.reset(seed=seed)
+            rng = np.random.default_rng(seed)
+            for _ in range(seed % 4 * 5):  # 0 to 15 steps of pushing first
+                to_block = env.block.position - env.agent.position
+                action = np.asarray(to_block) / 100 + rng.normal(0, 0.2, 2)
+                env.step(np.clip(action, -1, 1))
+            env._set_state(state)
+            for _ in range(10):
+                obs, *_ = env.step(np.array([0.5, 0.0]))
+            end_states.append(obs['state'])
+
+        end_states = np.array(end_states)
+        assert np.linalg.norm(end_states[0, 2:4] - state[2:4]) > 50
+        np.testing.assert_allclose(
+            end_states, np.tile(end_states[0], (40, 1)), atol=1e-9
+        )
+    finally:
+        env.close()
