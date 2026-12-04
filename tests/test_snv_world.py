@@ -75,6 +75,62 @@ def test_pusht_collect_round_trip(tmp_path):
     assert tuple(ep['state'].shape) == (6, 7)
 
 
+def test_pusht_draws_frames_at_the_image_shape():
+    pool = SnvPool('swm/PushT-v1', num_envs=3, image_shape=(32, 32))
+    _, infos = pool.reset(seed=0)
+    assert pool.env.frame_spec.shape == (32, 32, 3)
+    assert infos['pixels'].shape == (3, 1, 32, 32, 3)
+    assert infos['goal'].shape == (3, 1, 32, 32, 3)
+    np.testing.assert_array_equal(
+        infos['pixels'][:, 0], pool.env.render(size=32).cpu().numpy()
+    )
+    _, _, _, _, infos = pool.step(np.zeros((3, 2), np.float32))
+    np.testing.assert_array_equal(
+        infos['pixels'][:, 0], pool.env.render(size=32).cpu().numpy()
+    )
+    goal = pool.env.goal_render_state(pool._state)
+    np.testing.assert_array_equal(
+        infos['goal'][:, 0], pool.env.render(goal, size=32).cpu().numpy()
+    )
+    pool.close()
+
+
+def test_frames_are_resized_as_one_batch():
+    from torchvision.transforms.v2.functional import resize
+
+    pool = SnvPool('swm/TwoRoom-v1', num_envs=3, image_shape=(32, 32))
+    _, infos = pool.reset(seed=0)
+    frames = pool.env.render().permute(0, 3, 1, 2)
+    expected = resize(frames, [32, 32], antialias=True).permute(0, 2, 3, 1)
+    np.testing.assert_array_equal(infos['pixels'][:, 0], expected.numpy())
+    pool.close()
+    pool = SnvPool('swm/PushT-v1', num_envs=2, image_shape=(48, 32))
+    _, infos = pool.reset(seed=0)
+    assert infos['pixels'].shape == (2, 1, 48, 32, 3)
+    assert infos['goal'].shape == (2, 1, 48, 32, 3)
+    pool.close()
+
+
+def test_transforms_take_the_batch():
+    def transform(batch):
+        assert batch.ndim == 4
+        return batch.float() / 255
+
+    pool = SnvPool(
+        'swm/PushT-v1',
+        num_envs=2,
+        image_shape=(16, 16),
+        image_transform=transform,
+        goal_transform=lambda image: np.asarray(image)[..., 0],
+    )
+    _, infos = pool.reset(seed=0)
+    assert tuple(infos['pixels'].shape) == (2, 1, 3, 16, 16)
+    assert infos['pixels'].dtype == torch.float32
+    assert tuple(infos['goal'].shape) == (2, 1, 16, 16)
+    pool.step(np.zeros((2, 2), np.float32), mask=np.array([True, False]))
+    pool.close()
+
+
 def test_router_and_deprecated_path():
     world = swm.World('swm/TwoRoom-v1', num_envs=3, image_shape=(32, 32))
     policy = TwoRoomExpert(seed=0)

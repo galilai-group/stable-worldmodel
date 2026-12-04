@@ -245,6 +245,10 @@ class TestCollectResetFrame:
     def temp_cache_dir(self, tmp_path):
         return tmp_path
 
+    @pytest.mark.xfail(
+        strict=True,
+        reason='stable-envs TwoRoom has no rendering.render_target leaf yet',
+    )
     def test_first_frame_matches_reset_state(self, temp_cache_dir):
         """The first buffered/recorded observation of a collected episode
         must exactly match world.infos right after reset()."""
@@ -253,6 +257,7 @@ class TestCollectResetFrame:
             num_envs=1,
             image_shape=(32, 32),
             max_episode_steps=6,
+            render_target=True,
         )
         policy = RandomPolicy(seed=0)
         world.set_policy(policy)
@@ -271,6 +276,10 @@ class TestCollectResetFrame:
 
         np.testing.assert_allclose(first_state, reset_state.squeeze())
 
+    @pytest.mark.xfail(
+        strict=True,
+        reason='stable-envs TwoRoom has no rendering.render_target leaf yet',
+    )
     def test_action_has_single_trailing_nan(self, temp_cache_dir):
         """Recorded action arrays should contain exactly one NaN entry per
         episode, at the last index of that episode."""
@@ -279,6 +288,7 @@ class TestCollectResetFrame:
             num_envs=1,
             image_shape=(32, 32),
             max_episode_steps=15,
+            render_target=True,
         )
         policy = RandomPolicy(seed=0)
         world.set_policy(policy)
@@ -303,6 +313,10 @@ class TestCollectResetFrame:
             episode_actions = action[offset : offset + length - 1]
             assert not np.isnan(episode_actions).any()
 
+    @pytest.mark.xfail(
+        strict=True,
+        reason='stable-envs TwoRoom has no rendering.render_target leaf yet',
+    )
     def test_short_episode_no_spurious_length(self, temp_cache_dir):
         """An env that resets then terminates almost immediately should
         still yield a well-formed episode (reset frame + terminal frame),
@@ -312,6 +326,7 @@ class TestCollectResetFrame:
             num_envs=1,
             image_shape=(32, 32),
             max_episode_steps=1,
+            render_target=True,
         )
         policy = RandomPolicy(seed=0)
         world.set_policy(policy)

@@ -21,6 +21,8 @@ from typing_extensions import deprecated
 from stable_worldmodel.envs.snv import RECORDS, Record
 from stable_worldmodel.wrapper.default import _resolve_resample
 
+_INTERPOLATION = {0: 'nearest', 2: 'bilinear', 3: 'bicubic'}
+
 
 def _numpy(value, batch: int) -> np.ndarray:
     if torch.is_tensor(value):
@@ -241,11 +243,40 @@ class _LegacyVariation:
         return leaf[self._index]
 
 
+def _reset_by_seed_base(env, rows, values, given, options):
+    """Reset ``rows`` of a stable-envs class without per-row seeds.
+
+    Row ``i`` with seed ``s`` resets with the int seed ``s - i``, which gives
+    it the seed ``s``. Rows with the same ``s - i`` reset together, and each
+    group resets the whole batch once.
+    """
+    idx = np.flatnonzero(rows)
+    bases = np.where(given[idx], values[idx] - idx, -1)
+    low = given[idx] & (bases < 0)
+    if low.any():
+        i = int(idx[low][0])
+        raise ValueError(
+            f'the seed of env {i} must be at least {i}, got {values[i]}'
+        )
+    state = None
+    for base in np.unique(bases):
+        state = env.reset(
+            seed=None if base < 0 else int(base),
+            options=options,
+            rows=idx[bases == base],
+        )
+    return env.get_state() if state is None else state
+
+
 class SnvPool:
     """``EnvPool`` interface over one ``stable_envs`` environment.
 
     ``reset`` and ``step`` return the info columns that ``MegaWrapper``
     gives for the Gymnasium ids, stacked as ``(num_envs, 1, ...)``.
+
+    With a square ``image_shape``, stable-envs draws ``pixels`` and ``goal``
+    at that size. Otherwise, or if the class draws one fixed size, the
+    frames are resized as one batch on the env device.
 
     Args:
         env_name: ``swm/*`` id with a record in
@@ -254,9 +285,14 @@ class SnvPool:
         image_shape: ``(H, W)`` of ``pixels`` and ``goal``. None records no
             ``pixels`` and keeps ``goal`` at the size it is drawn.
         max_episode_steps: Steps after which an env is truncated, or None.
-        image_resample: PIL resample mode of ``pixels`` and ``goal``.
-        image_transform: Callable applied to each ``pixels`` PIL image.
-        goal_transform: Callable applied to each ``goal`` PIL image.
+        image_resample: ``'nearest'``, ``'bilinear'`` (default) or
+            ``'bicubic'``, or the PIL constant of one of them. It applies
+            only when the frames are resized; frames drawn at
+            ``image_shape`` are not resampled.
+        image_transform: Callable applied to ``pixels``. It gets the
+            ``(n, 3, H, W)`` uint8 batch; if it fails on a batch, it gets
+            each frame as a PIL image, as in ``MegaWrapper``.
+        goal_transform: Callable applied to ``goal``, as ``image_transform``.
         **kwargs: SWM constructor arguments of the id, or stable-envs
             constructor arguments.
     """
@@ -276,15 +312,19 @@ class SnvPool:
 
         self.record: Record = RECORDS[env_name]
         self.spec = gym.spec(env_name)
-        self.env = snv.make(
-            self.record.cls,
-            num_envs=num_envs,
-            **self.record.make_kwargs(kwargs),
-        )
+        kwargs = self.record.make_kwargs(kwargs)
+        if image_shape is not None:
+            image_shape = tuple(int(n) for n in image_shape)
+            native = getattr(snv, self.record.cls).native_size
+            square = image_shape[0] == image_shape[1]
+            if square and native in (None, image_shape[0]):
+                kwargs.setdefault('size', image_shape[0])
+        self.env = snv.make(self.record.cls, num_envs=num_envs, **kwargs)
         self.image_shape = image_shape
         self.max_episode_steps = max_episode_steps
         self._resample = _resolve_resample(image_resample)
         self._transforms = {'pixels': image_transform, 'goal': goal_transform}
+        self._batched = {'pixels': True, 'goal': True}
         self.seeds = np.zeros(num_envs, dtype=np.int64)
         self._steps = np.zeros(num_envs, dtype=np.int64)
         self._ids = np.zeros(num_envs, dtype=np.int64)
@@ -349,6 +389,11 @@ class SnvPool:
     def envs(self) -> list[_LegacyEnv]:
         return [_LegacyEnv(self, i) for i in range(self.num_envs)]
 
+    @property
+    def columns(self) -> tuple[str, ...]:
+        """Info columns read from the state at the last reset or step."""
+        return self._columns
+
     def variation_values(self) -> dict[str, np.ndarray]:
         """``{leaf: (num_envs, ...) array}`` of the variation of each env."""
         if self._variation_np is None:
@@ -364,6 +409,9 @@ class SnvPool:
         mask: np.ndarray | None = None,
     ) -> tuple[None, dict]:
         """Reset envs and return the stacked info dict.
+
+        A reset env with a seed starts the episode that this seed starts in
+        a full reset.
 
         Args:
             seed: Base int (env ``i`` gets ``seed + i``), one seed or None
@@ -383,32 +431,36 @@ class SnvPool:
         if options and list(options.get('variation', ())) == ['all']:
             options = {**options, 'variation': list(self.env.variation_names)}
         rows = self._rows(mask)
-        seeds = self._seed_list(seed)
-        if mask is None and (seed is None or isinstance(seed, int)):
-            state = self.env.reset(seed=seed, options=options)
+        values, given = self._seeds(seed)
+        if mask is None and not isinstance(seed, list | tuple | np.ndarray):
+            state = self.env.reset(
+                seed=None if seed is None else int(seed), options=options
+            )
+        elif self.env.row_seeds:
+            picked = np.where(rows & given, values, None)
+            state = self.env.reset(seed=picked, options=options, rows=rows)
         else:
-            state = self._reset_rows(rows, seeds, options)
-        for i in np.flatnonzero(rows):
-            if seeds[i] is not None:
-                self.seeds[i] = seeds[i]
+            state = _reset_by_seed_base(self.env, rows, values, given, options)
+        self.seeds[rows & given] = values[rows & given]
         if options and 'variation' in options:
             self._watch = list(options['variation'])
         self._set_state(state)
         self._variation = self._read_variation()
         self._variation_np = None
-        self._steps[rows] = 0
-        for i in np.flatnonzero(rows):
-            rng = (
-                self._rng
-                if seeds[i] is None
-                else np.random.default_rng(seeds[i])
-            )
-            self._ids[i] = rng.integers(0, np.iinfo(np.int64).max)
         idx = np.flatnonzero(rows)
-        b = self.num_envs
-        images = self._images('pixels', self.env.render, idx)
+        self._steps[idx] = 0
+        self._ids[idx] = self._rng.integers(
+            0, np.iinfo(np.int64).max, len(idx)
+        )
+        images = {}
+        if self.image_shape is not None:
+            images['pixels'] = self._frames('pixels', self.env.render()[idx])
         if self.record.goal:
-            images.update(self._goal_images(idx))
+            goal = self.env.goal_render_state(self._state)
+            pick = torch.zeros(self.num_envs, dtype=torch.bool)
+            pick[idx] = True
+            images['goal'] = self._frames('goal', self.env.render(goal[pick]))
+        b = self.num_envs
         self._write(
             idx,
             images,
@@ -470,10 +522,12 @@ class SnvPool:
         terminated[~rows] = False
         truncated[~rows] = False
         idx = np.flatnonzero(rows)
-        frames = (lambda: out['frames'][:, 0]) if self.image_shape else None
+        images = {}
+        if self.image_shape is not None:
+            images['pixels'] = self._frames('pixels', out['frames'][idx, 0])
         self._write(
             idx,
-            self._images('pixels', frames, idx),
+            images,
             action=held,
             reward=reward,
             terminated=terminated,
@@ -489,49 +543,24 @@ class SnvPool:
         """Release the stable-envs environment."""
         self.env.close()
 
-    @property
-    def columns(self) -> tuple[str, ...]:
-        """Info columns read from the state at the last reset or step."""
-        return self._columns
-
     def _rows(self, mask) -> np.ndarray:
         if mask is None:
             return np.ones(self.num_envs, bool)
         return np.asarray(mask, dtype=bool).reshape(self.num_envs)
 
-    def _seed_list(self, seed) -> list[int | None]:
+    def _seeds(self, seed) -> tuple[np.ndarray, np.ndarray]:
+        """``(seeds, given)``: the int64 seed of each env and whether it has
+        one."""
         b = self.num_envs
         if seed is None:
-            return [None] * b
+            return np.zeros(b, np.int64), np.zeros(b, bool)
         if isinstance(seed, int | np.integer):
-            return [int(seed) + i for i in range(b)]
-        seeds = [None if s is None else int(s) for s in seed]
-        if len(seeds) != b:
+            return int(seed) + np.arange(b), np.ones(b, bool)
+        seeds = np.asarray(list(seed), dtype=object)
+        if seeds.shape != (b,):
             raise ValueError(f'expected {b} seeds, got {len(seeds)}')
-        return seeds
-
-    def _reset_rows(self, rows, seeds, options):
-        """Reset the selected rows.
-
-        A row with a seed starts the episode that the seed starts in a full
-        reset. Classes without per-row seeds reset once for each seed base.
-        """
-        if self.env.row_seeds:
-            picked = [s if r else None for s, r in zip(seeds, rows)]
-            return self.env.reset(seed=picked, options=options, rows=rows)
-        groups: dict[int | None, list[int]] = {}
-        for i in np.flatnonzero(rows):
-            if seeds[i] is not None and seeds[i] < i:
-                raise ValueError(
-                    f'{self.spec.id}: the seed of env {i} must be at least '
-                    f'{i}, got {seeds[i]}'
-                )
-            base = None if seeds[i] is None else seeds[i] - int(i)
-            groups.setdefault(base, []).append(int(i))
-        state = None
-        for base, group in groups.items():
-            state = self.env.reset(seed=base, options=options, rows=group)
-        return self.env.get_state() if state is None else state
+        given = np.not_equal(seeds, None)
+        return np.where(given, seeds, 0).astype(np.int64), given
 
     def _set_state(self, state):
         self._state = state
@@ -547,41 +576,49 @@ class SnvPool:
             out[path] = leaf.reshape(-1, *shape).to(torch_dtype)
         return out
 
-    def _goal_images(self, idx: np.ndarray) -> dict[str, list]:
-        mask = torch.zeros(self.num_envs, dtype=torch.bool)
-        mask[torch.as_tensor(idx)] = True
-        goal = self.env.goal_render_state(self._state)
-        frames = self.env.render(goal[mask])
-        return self._images(
-            'goal', lambda: frames, np.arange(len(idx)), always=True
-        )
+    def _frames(self, key: str, frames: torch.Tensor):
+        """Info values of ``(n, H, W, 3)`` uint8 frames for ``key``."""
+        shape = self.image_shape
+        if shape is not None and tuple(frames.shape[1:3]) != shape:
+            frames = self._resize(frames)
+        transform = self._transforms[key]
+        if transform is None:
+            return frames.cpu().numpy()
+        return self._transform(key, transform, frames)
 
-    def _images(self, key, frames, idx, always=False) -> dict[str, list]:
-        if frames is None or not len(idx):
-            return {}
-        if self.image_shape is None and not always:
-            return {}
+    def _resize(self, frames: torch.Tensor) -> torch.Tensor:
+        from torchvision.transforms.v2 import InterpolationMode
+        from torchvision.transforms.v2.functional import resize
+
+        resample = 2 if self._resample is None else self._resample
+        if resample not in _INTERPOLATION:
+            raise ValueError(
+                f'{self.spec.id}: image_resample must be nearest, bilinear '
+                'or bicubic when frames are resized'
+            )
+        mode = InterpolationMode(_INTERPOLATION[resample])
+        chw = frames.permute(0, 3, 1, 2)
+        chw = resize(chw, list(self.image_shape), mode, antialias=True)
+        return chw.permute(0, 2, 3, 1)
+
+    def _transform(self, key, transform, frames: torch.Tensor):
+        if self._batched[key]:
+            batch = frames.permute(0, 3, 1, 2).contiguous()
+            try:
+                out = transform(batch)
+            except Exception:
+                out = None
+            if torch.is_tensor(out) and out.shape[:1] == batch.shape[:1]:
+                return out.cpu()
+            self._batched[key] = False
         from PIL import Image
 
-        frames = frames()[torch.as_tensor(idx)].cpu().numpy()
-        transform = self._transforms[key]
-        out = []
-        for frame in frames:
-            if self.image_shape is None:
-                out.append(frame)
-                continue
-            image = Image.fromarray(frame)
-            height, width = self.image_shape
-            resample = (
-                self._resample
-                if self._resample is not None
-                else Image.BILINEAR
-            )
-            image = image.resize((width, height), resample)
-            out.append(
-                transform(image) if transform is not None else np.array(image)
-            )
-        return {key: out}
+        return torch.stack(
+            [
+                torch.as_tensor(np.asarray(transform(Image.fromarray(f))))
+                for f in frames.cpu().numpy()
+            ]
+        )
 
     def _state_columns(self) -> dict[str, np.ndarray]:
         b = self.num_envs
@@ -613,21 +650,21 @@ class SnvPool:
                 k: np.empty((b, 1, *v.shape[1:]), v.dtype)
                 for k, v in cols.items()
             }
-            for k, rows in images.items():
-                first = rows[0]
-                if torch.is_tensor(first):
-                    infos[k] = torch.empty(
-                        (b, 1, *first.shape), dtype=first.dtype
-                    )
+            for k, v in images.items():
+                if torch.is_tensor(v):
+                    infos[k] = torch.empty((b, 1, *v.shape[1:]), dtype=v.dtype)
                 else:
-                    infos[k] = np.empty((b, 1, *first.shape), first.dtype)
+                    infos[k] = np.empty((b, 1, *v.shape[1:]), v.dtype)
             infos['env_name'] = [[self.record.env_name] for _ in range(b)]
             self._infos = infos
         for k, v in cols.items():
             if k in self._infos:
                 self._infos[k][idx, 0] = v[idx]
-        for k, rows in images.items():
-            if k in self._infos:
-                buf = self._infos[k]
-                for j, i in enumerate(idx):
-                    buf[i, 0] = rows[j]
+        rows = torch.as_tensor(idx)
+        for k, v in images.items():
+            if k not in self._infos:
+                continue
+            if torch.is_tensor(self._infos[k]):
+                self._infos[k][rows, 0] = torch.as_tensor(v)
+            else:
+                self._infos[k][idx, 0] = v
