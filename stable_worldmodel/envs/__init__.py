@@ -23,7 +23,8 @@ def register(id, entry_point, discrete=False, **kwargs):
 
 register(
     id='swm/PushT-v1',
-    entry_point='stable_worldmodel.envs.pusht.env:PushT',
+    entry_point='stable_worldmodel.envs.snv:SnvEnv',
+    kwargs={'env_name': 'swm/PushT-v1'},
 )
 
 register(
@@ -33,7 +34,8 @@ register(
 
 register(
     id='swm/TwoRoom-v1',
-    entry_point='stable_worldmodel.envs.two_room.env:TwoRoomEnv',
+    entry_point='stable_worldmodel.envs.snv:SnvEnv',
+    kwargs={'env_name': 'swm/TwoRoom-v1'},
 )
 
 register(

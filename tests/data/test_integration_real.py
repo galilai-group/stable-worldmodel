@@ -253,7 +253,6 @@ class TestCollectResetFrame:
             num_envs=1,
             image_shape=(32, 32),
             max_episode_steps=6,
-            render_target=True,
         )
         policy = RandomPolicy(seed=0)
         world.set_policy(policy)
@@ -280,7 +279,6 @@ class TestCollectResetFrame:
             num_envs=1,
             image_shape=(32, 32),
             max_episode_steps=15,
-            render_target=True,
         )
         policy = RandomPolicy(seed=0)
         world.set_policy(policy)
@@ -314,7 +312,6 @@ class TestCollectResetFrame:
             num_envs=1,
             image_shape=(32, 32),
             max_episode_steps=1,
-            render_target=True,
         )
         policy = RandomPolicy(seed=0)
         world.set_policy(policy)

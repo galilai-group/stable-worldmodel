@@ -25,6 +25,8 @@ dependencies = [
   "typer",
   "rich",
   "hydra-core",
+  "typing-extensions>=4.5",
+  "stable-envs @ git+https://github.com/galilai-group/stable-envs@b8b57e1fa497f9d37a414b6ccb971999033a1f87",
 ]
 
 [project.scripts]
@@ -50,6 +52,7 @@ data = [
 ]
 
 env = [
+    "stable-envs[pusht,navigation] @ git+https://github.com/galilai-group/stable-envs@b8b57e1fa497f9d37a414b6ccb971999033a1f87",
     "pygame",
     "pymunk",
     "shapely",
