@@ -37,8 +37,8 @@ class Record:
         goal: Whether the ``goal`` info column holds the goal image.
         renames: SWM constructor arguments that stable-envs takes with
             another name.
-        fixed: SWM constructor arguments that stable-envs does not take,
-            with the only value that is accepted.
+        variation: SWM constructor arguments that set a variation leaf of
+            the stable-envs environment, as ``{argument: leaf}``.
     """
 
     cls: str
@@ -50,31 +50,30 @@ class Record:
     source_info: bool = False
     goal: bool = False
     renames: dict[str, str] = field(default_factory=dict)
-    fixed: dict[str, Any] = field(default_factory=dict)
+    variation: dict[str, str] = field(default_factory=dict)
 
-    def make_kwargs(self, kwargs: dict) -> dict:
-        """Return the stable-envs constructor arguments of SWM ``kwargs``.
+    def make_kwargs(self, kwargs: dict) -> tuple[dict, dict]:
+        """Split SWM ``kwargs`` for stable-envs.
+
+        Returns:
+            The constructor arguments, and the ``{leaf: value}`` variation
+            to install after construction.
 
         Raises:
-            NotImplementedError: If an argument in ``fixed`` has another
-                value, or ``render_mode`` is not ``'rgb_array'``.
+            NotImplementedError: If ``render_mode`` is not ``'rgb_array'``.
         """
-        out = {}
+        out, variation = {}, {}
         for key, value in kwargs.items():
             if key == 'render_mode':
                 if value not in (None, 'rgb_array'):
                     raise NotImplementedError(
                         f'{self.cls} on stable-envs renders only rgb_array'
                     )
-            elif key in self.fixed:
-                if value != self.fixed[key]:
-                    raise NotImplementedError(
-                        f'{self.cls} on stable-envs does not support '
-                        f'{key}={value!r}'
-                    )
+            elif key in self.variation:
+                variation[self.variation[key]] = int(value)
             else:
                 out[self.renames.get(key, key)] = value
-        return out
+        return out, variation
 
 
 def _cat(*parts):
@@ -160,7 +159,7 @@ RECORDS: dict[str, Record] = {
             'distance_to_target': _distance,
             'wall_pos': 112.0,
         },
-        fixed={'render_target': False},
+        variation={'render_target': 'rendering.render_target'},
     ),
 }
 

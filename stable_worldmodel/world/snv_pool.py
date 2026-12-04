@@ -243,31 +243,6 @@ class _LegacyVariation:
         return leaf[self._index]
 
 
-def _reset_by_seed_base(env, rows, values, given, options):
-    """Reset ``rows`` of a stable-envs class without per-row seeds.
-
-    Row ``i`` with seed ``s`` resets with the int seed ``s - i``, which gives
-    it the seed ``s``. Rows with the same ``s - i`` reset together, and each
-    group resets the whole batch once.
-    """
-    idx = np.flatnonzero(rows)
-    bases = np.where(given[idx], values[idx] - idx, -1)
-    low = given[idx] & (bases < 0)
-    if low.any():
-        i = int(idx[low][0])
-        raise ValueError(
-            f'the seed of env {i} must be at least {i}, got {values[i]}'
-        )
-    state = None
-    for base in np.unique(bases):
-        state = env.reset(
-            seed=None if base < 0 else int(base),
-            options=options,
-            rows=idx[bases == base],
-        )
-    return env.get_state() if state is None else state
-
-
 class SnvPool:
     """``EnvPool`` interface over one ``stable_envs`` environment.
 
@@ -312,7 +287,7 @@ class SnvPool:
 
         self.record: Record = RECORDS[env_name]
         self.spec = gym.spec(env_name)
-        kwargs = self.record.make_kwargs(kwargs)
+        kwargs, variation = self.record.make_kwargs(kwargs)
         if image_shape is not None:
             image_shape = tuple(int(n) for n in image_shape)
             native = getattr(snv, self.record.cls).native_size
@@ -320,6 +295,8 @@ class SnvPool:
             if square and native in (None, image_shape[0]):
                 kwargs.setdefault('size', image_shape[0])
         self.env = snv.make(self.record.cls, num_envs=num_envs, **kwargs)
+        if variation:
+            self.env.set_variation(variation)
         self.image_shape = image_shape
         self.max_episode_steps = max_episode_steps
         self._resample = _resolve_resample(image_resample)
@@ -428,22 +405,18 @@ class SnvPool:
                     'options for every env'
                 )
             options = options[0]
-        if options and list(options.get('variation', ())) == ['all']:
-            options = {**options, 'variation': list(self.env.variation_names)}
         rows = self._rows(mask)
         values, given = self._seeds(seed)
         if mask is None and not isinstance(seed, list | tuple | np.ndarray):
             state = self.env.reset(
                 seed=None if seed is None else int(seed), options=options
             )
-        elif self.env.row_seeds:
+        else:
             picked = np.where(rows & given, values, None)
             state = self.env.reset(seed=picked, options=options, rows=rows)
-        else:
-            state = _reset_by_seed_base(self.env, rows, values, given, options)
         self.seeds[rows & given] = values[rows & given]
         if options and 'variation' in options:
-            self._watch = list(options['variation'])
+            self._watch = self._watched(options['variation'])
         self._set_state(state)
         self._variation = self._read_variation()
         self._variation_np = None
@@ -561,6 +534,23 @@ class SnvPool:
             raise ValueError(f'expected {b} seeds, got {len(seeds)}')
         given = np.not_equal(seeds, None)
         return np.where(given, seeds, 0).astype(np.int64), given
+
+    def _watched(self, names) -> list[str]:
+        """Info names of the ``variation`` reset option.
+
+        ``'all'`` and a group such as ``'door'`` name their leaves.
+        """
+        leaves = list(self.env.variation_names)
+        out = []
+        for name in names:
+            if name == 'all':
+                out += leaves
+            elif name in leaves:
+                out.append(name)
+            else:
+                group = [k for k in leaves if k.startswith(name + '.')]
+                out += group or [name]
+        return list(dict.fromkeys(out))
 
     def _set_state(self, state):
         self._state = state

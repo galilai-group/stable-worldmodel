@@ -246,13 +246,6 @@ def test_evaluate_and_dataset_evaluation():
 
 
 def test_unsupported_settings_raise():
-    with pytest.raises(NotImplementedError, match='render_target'):
-        swm.World(
-            'swm/TwoRoom-v1',
-            num_envs=1,
-            image_shape=(8, 8),
-            render_target=True,
-        )
     with pytest.raises(NotImplementedError, match='wrappers'):
         swm.World(
             'swm/PushT-v1',
@@ -278,6 +271,50 @@ def test_variation_columns():
         world.infos['variation.agent.position'][:, 0],
         world.infos['state'][:, 0],
     )
+    world.close()
+
+
+def test_two_room_render_target_draws_the_target():
+    frames = {}
+    for flag in (False, True):
+        pool = SnvPool(
+            'swm/TwoRoom-v1',
+            num_envs=2,
+            image_shape=(64, 64),
+            render_target=flag,
+        )
+        _, infos = pool.reset(seed=0)
+        frames[flag] = (infos['pixels'].copy(), infos['state'].copy())
+        assert int(pool.variation_values()['rendering.render_target'][0]) == (
+            int(flag)
+        )
+        pool.close()
+    np.testing.assert_array_equal(frames[False][1], frames[True][1])
+    assert (frames[False][0] != frames[True][0]).any()
+
+
+@pytest.mark.parametrize(
+    'names', [['all'], ['door'], ['wall.axis', 'agent.position']]
+)
+def test_two_room_samples_variation(names):
+    world = swm.World('swm/TwoRoom-v1', num_envs=4, image_shape=(8, 8))
+    world.set_policy(TwoRoomExpert(seed=0))
+    world.reset(seed=0, options={'variation': names})
+    values = world.envs.variation_values()
+    leaves = world.envs.env.variation_names
+    watched = [
+        k
+        for k in leaves
+        if names == ['all']
+        or k in names
+        or any(k.startswith(n + '.') for n in names)
+    ]
+    assert watched
+    for name in watched:
+        np.testing.assert_array_equal(
+            world.infos[f'variation.{name}'][:, 0], values[name]
+        )
+    world.evaluate(episodes=4, seed=0, options={'variation': names})
     world.close()
 
 
