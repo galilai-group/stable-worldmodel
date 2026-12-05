@@ -1015,3 +1015,12 @@ def test_deprecated_env_takes_the_old_positional_arguments():
         Old(None, 0, False, 1)
     with pytest.raises(TypeError, match='two values'):
         Old(None, block_cog=None)
+
+
+@pytest.mark.parametrize('env_id', IDS)
+def test_state_reads_the_columns_after_the_first_reset(env_id):
+    pool = SnvPool(env_id, num_envs=2)
+    pool.reset(seed=0)
+    assert pool._last_columns
+    assert pool.state._columns is pool._last_columns
+    pool.close()
