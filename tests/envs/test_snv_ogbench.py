@@ -391,11 +391,12 @@ def test_task_mode_same_state_rollout_matches_the_old_env(env_id, kwargs):
     pool = SnvPool(env_id, num_envs=N, **kwargs)
     if cube:
         pool.reset(seed=0, options=task)
-        # The cube of env 0 goes to its target.
+        # The cube of env 0 goes to its goal. As in OGBench, task mode
+        # has no target_block_pos column; the goal is in the State.
         state = pool.env.get_state()
         qpos = snv.get_field(state, 'physics/qpos')
-        target = pool.source_info()['privileged/target_block_pos'][0]
-        qpos[0, 14:17] = target.to(qpos)
+        goal = snv.get_field(state, 'task/goal_scene/qpos')
+        qpos[0, 14:17] = goal[0, 14:17].to(qpos)
         snv.set_field(state, 'physics/qpos', qpos)
         pool.update_state(state)
     else:
