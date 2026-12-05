@@ -73,6 +73,8 @@ CASE_IDS = [
 ]
 N = 3
 STEPS = 200
+# The cube yaw (cos, sin) in the Cube and Scene state observations.
+CUBE_YAW = slice(26, 28)
 # The old SWM Cube drew its default cube size in float32 (0.0199999996);
 # OGBench and stable-envs build the cube at 0.02. The tests give the old
 # Cube OGBench's size, so that contacts compare.
@@ -337,7 +339,12 @@ def test_variation_space_keeps_the_swm_leaves(env_id, kwargs):
 @pytest.mark.parametrize('env_id', ['swm/OGBCube-v0', 'swm/OGBScene-v0'])
 def test_same_state_rollout_matches_the_old_env(env_id):
     """The data-collection expert drives the new envs; the old env takes
-    each new State and the same action."""
+    each new State and the same action. The cube yaw (cos, sin) of the
+    observation is not compared: when the cube is tipped, the yaw of its
+    quaternion is ill-conditioned, and a quaternion difference below 1e-7
+    can turn it by pi. The quaternion is compared."""
+    # OGBench's oracles draw from the global NumPy generator.
+    np.random.seed(0)
     pool = SnvPool(env_id, num_envs=N, mode='data_collection')
     policy = OGBenchExpert(seed=0)
     policy.set_env(pool)
@@ -355,8 +362,9 @@ def test_same_state_rollout_matches_the_old_env(env_id):
         _, _, terminated, _, infos = pool.step(action)
         for i, old in enumerate(olds):
             obs, reward, term, _, info = old.step(action[i])
-            error = np.abs(infos['observation'][i, 0] - obs).max()
-            assert error < 1e-6, (t, i, error)
+            error = np.abs(infos['observation'][i, 0] - obs)
+            error[CUBE_YAW] = 0.0
+            assert error.max() < 1e-6, (t, i, error.max())
             assert infos['reward'][i, 0] == reward, (t, i)
             assert bool(terminated[i]) == bool(term), (t, i)
             assert bool(infos['success'][i, 0]) == bool(info['success'])
