@@ -76,7 +76,9 @@ jobs:
       run: uv sync --extra dmc --extra ogbench --extra data
     - name: Tests
       # Each family that needs MuJoCo 3.17 runs its test files here.
-      run: uv run python -c "import stable_envs, stable_worldmodel"
+      run: |
+        uv run python -c "import stable_envs, stable_worldmodel"
+        uv run --group dev pytest tests/envs/test_dmc.py
 
 
   docs:

@@ -77,6 +77,7 @@ fetch = [
 ]
 dmc = [
     "stable-envs[dmcontrol] @ git+https://github.com/galilai-group/stable-envs@7d29204eba675c4816726b1152dc7ed1fcbfd7df",
+    "stable_baselines3>=2.0.0",
 ]
 ogbench = [
     "stable-envs[ogbench,ogbench-manipulation] @ git+https://github.com/galilai-group/stable-envs@7d29204eba675c4816726b1152dc7ed1fcbfd7df",
