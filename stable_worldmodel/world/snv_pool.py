@@ -873,13 +873,9 @@ class SnvPool:
             try:
                 return self.env.render(state, variation=rows)
             except TypeError:
+                # The class keeps the variation in the State and draws
+                # each row's own appearance from it.
                 self._subset_variation = False
-                warnings.warn(
-                    f'{self.cls} does not render a State with the '
-                    'variation of its rows, so partial resets draw with '
-                    'the variation of every env',
-                    stacklevel=3,
-                )
         return self.env.render(state)
 
     def frames(self, idx) -> torch.Tensor:

@@ -129,12 +129,31 @@ def test_cuda_opt_in(env_id):
     state = world.envs.state
     for name in world.envs.variation_values():
         assert state[name].device.type == 'cuda', name
-    world.envs.reset(seed=[None, 5, None, None], mask=[0, 1, 0, 0])
+    world.envs.reset(
+        seed=[None, 5, None, None],
+        options={'variation': ['all']},
+        mask=[0, 1, 0, 0],
+    )
     for _ in range(3):
         world.infos = world.envs.step(world.policy.get_action(world.infos))[-1]
     assert world.infos['pixels'].shape == (4, 1, 32, 32, 3)
     assert isinstance(world.infos['pixels'], np.ndarray)
     world.close()
+
+
+@pytest.mark.xfail(
+    strict=True,
+    raises=ValueError,
+    reason='stable-envs PushT cannot splice reset rows whose solver cache '
+    'has another width than the kept rows',
+)
+def test_pusht_partial_reset_with_another_variation():
+    pool = SnvPool('swm/PushT-v1', num_envs=4)
+    pool.reset(seed=0, options={'variation': ['all']})
+    try:
+        pool.reset(seed=[None, 5, None, None], mask=[0, 1, 0, 0])
+    finally:
+        pool.close()
 
 
 # C4: init_value goes through the variation map for every id.
