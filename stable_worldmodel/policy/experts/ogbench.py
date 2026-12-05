@@ -18,9 +18,9 @@ class _OracleEnv:
         return self
 
     def normalize_action(self, action):
-        from stable_worldmodel.envs.snv import ogb_normalize_action
+        from stable_worldmodel.envs.snv.ogbench import normalize_action
 
-        return ogb_normalize_action(action)
+        return normalize_action(action)
 
 
 class OGBenchExpert(BasePolicy):
@@ -28,8 +28,11 @@ class OGBenchExpert(BasePolicy):
     ``swm/OGBScene-v0``.
 
     Use it with ``mode='data_collection'``. The oracles read the OGBench
-    info columns of each env. When an oracle finishes its subtask, the env
-    gets a new target through ``env.set_task``.
+    info columns of each env, as the pool gives them; the policy computes
+    no other env info. When an oracle finishes its subtask, the env gets a
+    new target with ``set_new_target`` (in
+    ``stable_worldmodel.envs.snv.ogbench``), and the oracle reads the
+    columns that it returns.
 
     Args:
         policy_type: ``'plan_oracle'`` (a non-Markovian oracle that follows
@@ -79,7 +82,7 @@ class OGBenchExpert(BasePolicy):
         self.rng = np.random.default_rng(seed)
 
     def set_env(self, env):
-        from stable_worldmodel.envs.snv import OGB_ARM_BOUNDS
+        from stable_worldmodel.envs.snv.ogbench import ARM_BOUNDS
 
         if getattr(getattr(env, 'spec', None), 'id', None) not in IDS:
             raise ValueError(
@@ -89,7 +92,7 @@ class OGBenchExpert(BasePolicy):
         self.env = env
         cell = 'Cube' if 'Cube' in env.spec.id else 'Scene'
         timestep = env.env.source_config['control_timestep']
-        self._oracle_env = _OracleEnv(OGB_ARM_BOUNDS[cell].copy(), timestep)
+        self._oracle_env = _OracleEnv(ARM_BOUNDS[cell].copy(), timestep)
         self._oracle_agents = self._make_oracles(cell)
         self._xi = np.zeros(env.num_envs)
         self._agents = [None] * env.num_envs
@@ -149,6 +152,8 @@ class OGBenchExpert(BasePolicy):
         }
 
     def get_action(self, info_dict, **kwargs):
+        from stable_worldmodel.envs.snv.ogbench import set_new_target
+
         if not hasattr(self, 'env'):
             raise RuntimeError('Environment not set for the policy')
         if 'privileged/target_task' not in info_dict:
@@ -182,7 +187,7 @@ class OGBenchExpert(BasePolicy):
             actions[i] = np.clip(action, -1, 1)
 
             if self._agents[i].done:
-                cols = self.env.set_task([i])
+                cols = set_new_target(self.env, [i])
                 agent_info = {k: v[i] for k, v in cols.items()}
                 task = agent_info['privileged/target_task']
                 self._agents[i] = self._oracle_agents[task][i]

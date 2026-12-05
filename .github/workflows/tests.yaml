@@ -44,7 +44,8 @@ jobs:
       with:
         python-version: ${{ matrix.python-version }}
     - name: Dependencies
-      run: uv sync --all-extras --no-extra ogbench
+      # The MuJoCo 3.17 extras run in the mujoco-317 job.
+      run: uv sync --all-extras --no-extra dmc --no-extra ogbench
     - name: Tests
       run: uv run --group dev pytest
     - name: Build
@@ -52,8 +53,9 @@ jobs:
     - name: PyPi
       run: uv pip install stable-worldmodel
 
-  ogbench:
-    # The ogbench extra pins MuJoCo 3.17, which the env extra does not take.
+  mujoco-317:
+    # The dmc and ogbench extras pin MuJoCo 3.17, which env and fetch do not
+    # take. Each family adds its test files to the list below.
     runs-on: ubuntu-latest
     env:
       MUJOCO_GL: osmesa
@@ -71,11 +73,10 @@ jobs:
       with:
         python-version: "3.12"
     - name: Dependencies
-      run: uv sync --extra ogbench --extra data
+      run: uv sync --extra dmc --extra ogbench --extra data
     - name: Tests
-      run: >-
-        uv run --group dev pytest tests/envs/test_ogbench.py
-        tests/envs/test_expert_parity.py -k "ogbench"
+      # Each family that needs MuJoCo 3.17 runs its test files here.
+      run: uv run --group dev pytest tests/envs/test_snv_ogbench.py
 
 
   docs:

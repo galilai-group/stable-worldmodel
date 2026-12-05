@@ -26,7 +26,7 @@ dependencies = [
   "rich",
   "hydra-core",
   "typing-extensions>=4.5",
-  "stable-envs @ git+https://github.com/galilai-group/stable-envs@73fd268bd96e0bd4bac30fd9d5da24306473a6db",
+  "stable-envs @ git+https://github.com/galilai-group/stable-envs@3432fb077921a76ca9d63d787b00b7de3ed5c0b6",
 ]
 
 [project.scripts]
@@ -52,7 +52,7 @@ data = [
 ]
 
 env = [
-    "stable-envs[pusht,navigation,classic] @ git+https://github.com/galilai-group/stable-envs@73fd268bd96e0bd4bac30fd9d5da24306473a6db",
+    "stable-envs[pusht,navigation] @ git+https://github.com/galilai-group/stable-envs@3432fb077921a76ca9d63d787b00b7de3ed5c0b6",
     "pygame",
     "pymunk",
     "shapely",
@@ -68,10 +68,18 @@ env = [
     "ale-py",
 ]
 
-# OGBench Cube, Scene and Maze on stable-envs. Its MuJoCo pin (3.17) conflicts
-# with the env extra (mujoco<3.12).
+# Provisional install split, pending the owner. Each stable-envs family
+# extra that pins a MuJoCo line is an extra of its own: fetch takes MuJoCo
+# 3.11 (as env does, for gymnasium-robotics), dmc and ogbench take 3.17.
+# The two lines do not install together; see [tool.uv] conflicts.
+fetch = [
+    "stable-envs[robotics] @ git+https://github.com/galilai-group/stable-envs@3432fb077921a76ca9d63d787b00b7de3ed5c0b6",
+]
+dmc = [
+    "stable-envs[dmcontrol] @ git+https://github.com/galilai-group/stable-envs@3432fb077921a76ca9d63d787b00b7de3ed5c0b6",
+]
 ogbench = [
-    "stable-envs[ogbench,ogbench-manipulation] @ git+https://github.com/galilai-group/stable-envs@73fd268bd96e0bd4bac30fd9d5da24306473a6db",
+    "stable-envs[ogbench,ogbench-manipulation] @ git+https://github.com/galilai-group/stable-envs@3432fb077921a76ca9d63d787b00b7de3ed5c0b6",
 ]
 
 format = [
@@ -107,15 +115,19 @@ dev = [
   "mkdocstrings[python]",
 ]
 
-[tool.uv]
-conflicts = [
-    [{ extra = "env" }, { extra = "ogbench" }],
-    [{ extra = "all" }, { extra = "ogbench" }],
-]
-
 [build-system]
 requires = ["uv_build>=0.9.21,<0.10.0"]
 build-backend = "uv_build"
+
+[tool.uv]
+conflicts = [
+    [{ extra = "env" }, { extra = "dmc" }],
+    [{ extra = "env" }, { extra = "ogbench" }],
+    [{ extra = "fetch" }, { extra = "dmc" }],
+    [{ extra = "fetch" }, { extra = "ogbench" }],
+    [{ extra = "all" }, { extra = "dmc" }],
+    [{ extra = "all" }, { extra = "ogbench" }],
+]
 
 [tool.uv.build-backend]
 module-root = "."
