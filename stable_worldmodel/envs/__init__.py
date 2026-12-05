@@ -123,30 +123,19 @@ register(
     entry_point='stable_worldmodel.envs.piecewise.piecewise_env:PiecewiseEnv',
 )
 
-_GYM_CONTROL = 'stable_worldmodel.envs.gymnasium_control'
-register(
-    id='swm/CartPoleControl-v1',
-    entry_point=f'{_GYM_CONTROL}.cartpole:CartPoleWrapper',
-    discrete=True,
-)
-register(
-    id='swm/MountainCarControl-v0',
-    entry_point=f'{_GYM_CONTROL}.mountain_car:MountainCarWrapper',
-    discrete=True,
-)
-register(
-    id='swm/MountainCarContinuousControl-v0',
-    entry_point=f'{_GYM_CONTROL}.mountain_car:MountainCarContinuousWrapper',
-)
-register(
-    id='swm/AcrobotControl-v1',
-    entry_point=f'{_GYM_CONTROL}.acrobot:AcrobotWrapper',
-    discrete=True,
-)
-register(
-    id='swm/PendulumControl-v1',
-    entry_point=f'{_GYM_CONTROL}.pendulum:PendulumWrapper',
-)
+for _swm_id, _discrete in [
+    ('swm/CartPoleControl-v1', True),
+    ('swm/MountainCarControl-v0', True),
+    ('swm/MountainCarContinuousControl-v0', False),
+    ('swm/AcrobotControl-v1', True),
+    ('swm/PendulumControl-v1', False),
+]:
+    register(
+        id=_swm_id,
+        entry_point='stable_worldmodel.envs.snv:SnvEnv',
+        discrete=_discrete,
+        kwargs={'env_name': _swm_id},
+    )
 
 _FETCH_ENTRY = 'stable_worldmodel.envs.gymnasium_robotics.fetch:FetchWrapper'
 

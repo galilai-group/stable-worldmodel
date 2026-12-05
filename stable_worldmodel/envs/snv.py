@@ -41,6 +41,14 @@ class Record:
             the stable-envs environment, as ``{argument: leaf}``.
         render_size: Frame size that the SWM env drew before ``World``
             resized the frames.
+        env_ids: Values of the SWM ``env_id`` argument, each with the
+            stable-envs constructor arguments that give that Gymnasium id.
+            Empty if the id takes no ``env_id``.
+        colors: SWM colour leaves that SWM samples, as ``{leaf: (stable-envs
+            leaves, low, high, default)}``. An SWM value is an RGB float in
+            ``[0, 1]``; each stable-envs leaf gets it as uint8. If not empty,
+            the SWM variation space has a ``physics`` group with the
+            stable-envs ``physics.*`` leaves and these leaves.
     """
 
     cls: str
@@ -54,6 +62,8 @@ class Record:
     renames: dict[str, str] = field(default_factory=dict)
     variation: dict[str, str] = field(default_factory=dict)
     render_size: int = 224
+    env_ids: dict[str, dict] = field(default_factory=dict)
+    colors: dict[str, tuple] = field(default_factory=dict)
 
     def make_kwargs(self, kwargs: dict) -> tuple[dict, dict]:
         """Split SWM ``kwargs`` for stable-envs.
@@ -64,6 +74,7 @@ class Record:
 
         Raises:
             NotImplementedError: If ``render_mode`` is not ``'rgb_array'``.
+            ValueError: If ``env_id`` is not one of ``env_ids``.
         """
         out, variation = {}, {}
         for key, value in kwargs.items():
@@ -72,6 +83,13 @@ class Record:
                     raise NotImplementedError(
                         f'{self.cls} on stable-envs renders only rgb_array'
                     )
+            elif key == 'env_id' and self.env_ids:
+                if value not in self.env_ids:
+                    raise ValueError(
+                        f'{self.cls} on stable-envs takes env_id in '
+                        f'{sorted(self.env_ids)}, got {value!r}'
+                    )
+                out.update(self.env_ids[value])
             elif key in self.variation:
                 variation[self.variation[key]] = int(value)
             else:
@@ -106,6 +124,73 @@ def _two_room_doors(s):
 def _distance(s):
     return (s.agent.position - s.target.position).norm(dim=-1).double()
 
+
+def _host(s, *names):
+    """``(num_envs, len(names))`` float64 array of State fields."""
+    return np.concatenate(
+        [s[n].detach().cpu().numpy().reshape(-1, 1) for n in names], axis=1
+    )
+
+
+def _cartpole_obs(s):
+    return _host(s, 'x', 'x_dot', 'theta', 'theta_dot').astype(np.float32)
+
+
+def _pendulum_obs(s):
+    theta, speed = _host(s, 'theta', 'theta_dot').T
+    return np.stack([np.cos(theta), np.sin(theta), speed], 1).astype(
+        np.float32
+    )
+
+
+def _acrobot_obs(s):
+    t1, t2, d1, d2 = _host(s, 'theta1', 'theta2', 'dtheta1', 'dtheta2').T
+    return np.stack(
+        [np.cos(t1), np.sin(t1), np.cos(t2), np.sin(t2), d1, d2], 1
+    ).astype(np.float32)
+
+
+def _mountain_car_obs(s):
+    return _host(s, 'position', 'velocity').astype(np.float32)
+
+
+def _box(high, low=None):
+    high = np.asarray(high, dtype=np.float32)
+    low = -high if low is None else np.asarray(low, dtype=np.float32)
+    return gym.spaces.Box(low=low, high=high, dtype=np.float32)
+
+
+def _classic(cls, env_name, observation_space, observe, colors, size, **kw):
+    return Record(
+        cls=cls,
+        env_name=env_name,
+        observation_space=observation_space,
+        observation=('observation',),
+        info=('state',),
+        names={'observation': observe, 'state': 'observation'},
+        render_size=size,
+        env_ids={env_name: {}, **kw.pop('env_ids', {})},
+        colors=colors,
+        **kw,
+    )
+
+
+def _rgb(*values):
+    return tuple(v / 255 for v in values)
+
+
+_THETA = 12 * 2 * np.pi / 360
+_BG = (('background.color',), 0.6, 1.0, (1.0, 1.0, 1.0))
+_MOUNTAIN_CAR_COLORS = {
+    'visuals.bg': _BG,
+    'visuals.fg': (
+        ('car.color', 'terrain.color', 'flag.pole_color'),
+        0.0,
+        0.4,
+        (0.0, 0.0, 0.0),
+    ),
+}
+_MOUNTAIN_CAR_SPACE = _box([0.6, 0.07], [-1.2, -0.07])
 
 _WS = 512
 
@@ -164,6 +249,81 @@ RECORDS: dict[str, Record] = {
         },
         variation={'render_target': 'rendering.render_target'},
     ),
+    'swm/CartPoleControl-v1': _classic(
+        'CartPole',
+        'CartPole-v1',
+        _box([4.8, np.inf, _THETA * 2, np.inf]),
+        _cartpole_obs,
+        {
+            'visuals.bg': _BG,
+            'visuals.cart': (
+                ('cart.color', 'track.color'),
+                0.0,
+                0.4,
+                (0.0, 0.0, 0.0),
+            ),
+            'visuals.pole': (
+                ('pole.color',),
+                0.0,
+                1.0,
+                _rgb(202, 152, 101),
+            ),
+            'visuals.axle': (
+                ('axle.color',),
+                0.0,
+                1.0,
+                _rgb(129, 132, 203),
+            ),
+        },
+        600,
+        env_ids={'CartPole-v0': {'max_episode_steps': 200}},
+    ),
+    'swm/MountainCarControl-v0': _classic(
+        'MountainCar',
+        'MountainCar-v0',
+        _MOUNTAIN_CAR_SPACE,
+        _mountain_car_obs,
+        _MOUNTAIN_CAR_COLORS,
+        600,
+    ),
+    'swm/MountainCarContinuousControl-v0': _classic(
+        'MountainCarContinuous',
+        'MountainCarContinuous-v0',
+        _MOUNTAIN_CAR_SPACE,
+        _mountain_car_obs,
+        _MOUNTAIN_CAR_COLORS,
+        600,
+    ),
+    'swm/AcrobotControl-v1': _classic(
+        'Acrobot',
+        'Acrobot-v1',
+        _box([1, 1, 1, 1, 4 * np.pi, 9 * np.pi]),
+        _acrobot_obs,
+        {
+            'visuals.bg': _BG,
+            'visuals.line': (('ground.color',), 0.0, 0.4, (0.0, 0.0, 0.0)),
+            'visuals.link': (('link.color',), 0.0, 1.0, _rgb(0, 204, 204)),
+            'visuals.joint': (('joint.color',), 0.0, 1.0, _rgb(204, 204, 0)),
+        },
+        500,
+    ),
+    'swm/PendulumControl-v1': _classic(
+        'Pendulum',
+        'Pendulum-v1',
+        _box([1.0, 1.0, 8.0]),
+        _pendulum_obs,
+        {
+            'visuals.bg': _BG,
+            'visuals.rod': (('rod.color',), 0.0, 1.0, _rgb(204, 77, 77)),
+            'visuals.hub': (
+                ('axle.color', 'arrow.color'),
+                0.0,
+                0.4,
+                (0.0, 0.0, 0.0),
+            ),
+        },
+        500,
+    ),
 }
 
 
@@ -212,12 +372,12 @@ class SnvEnv(gym.Env):
         return self._observation(infos), self._info(infos)
 
     def step(self, action):
-        _, reward, terminated, truncated, infos = self._pool.step(
+        _, _, terminated, truncated, infos = self._pool.step(
             np.asarray(action)[None]
         )
         return (
             self._observation(infos),
-            float(reward[0]),
+            float(infos['reward'][0, 0]),
             bool(terminated[0]),
             bool(truncated[0]),
             self._info(infos),
@@ -250,7 +410,7 @@ class SnvEnv(gym.Env):
         for k in keys:
             value = infos[k][0, 0]
             info[k] = value.item() if value.ndim == 0 else value.copy()
-        info['env_name'] = self._record.env_name
+        info['env_name'] = self._pool.env_name
         return info
 
 
