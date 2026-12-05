@@ -4,6 +4,11 @@ The old env (``legacy/rocket_landing.py``) steps PyFlyt and PyBullet. The
 default stable-envs backend steps a Numba port of them, which agrees with
 PyBullet in free flight and approximates the contacts, so the comparisons
 stop before the rocket lands.
+
+The rollouts compare each env with one old env made with its seed. The old
+``World`` drew the episode id from the env's random generator after each
+reset, which also draws the thrust noise, so its rollouts are not the ones
+of PyFlyt.
 """
 
 import gymnasium as gym
@@ -59,7 +64,30 @@ def _rollout(pool, actions, **reset):
     return out
 
 
-def _assert_close(new, old, rtol=1e-6, atol=1e-6):
+def _old_rollout(num_envs, actions, seed, options=None, **kwargs):
+    """``_rollout`` of one old env per row, made with seed ``seed + i``."""
+    envs = [legacy.RocketLandingEnv(**kwargs) for _ in range(num_envs)]
+    obs = [
+        env.reset(seed=seed + i, options=options)[0]
+        for i, env in enumerate(envs)
+    ]
+    out = [{'observation': np.stack(obs)[:, None]}]
+    for action in actions:
+        steps = [env.step(a) for env, a in zip(envs, action)]
+        out.append(
+            {
+                'observation': np.stack([s[0] for s in steps])[:, None],
+                'reward': np.array([s[1] for s in steps], np.float32),
+                'terminated': np.array([s[2] for s in steps]),
+                'truncated': np.array([s[3] for s in steps]),
+            }
+        )
+    for env in envs:
+        env.close()
+    return out
+
+
+def _assert_close(new, old, rtol=1e-9, atol=1e-9):
     assert len(new) == len(old)
     for t, (a, b) in enumerate(zip(new, old)):
         for key in b:
@@ -118,14 +146,28 @@ def test_info_columns_match_the_old_env():
     [None, {'accelerate_drop': False}, {'randomize_drop': True}],
 )
 def test_free_flight_matches_the_old_env(options):
-    new, old = _pair()
-    actions = _actions(new.envs.action_space, 100, seed=1)
+    pool = SnvPool(ENV_ID, num_envs=2)
+    actions = _actions(pool.action_space, 100, seed=1)
     _assert_close(
-        _rollout(new.envs, actions, seed=7, options=options),
-        _rollout(old.envs, actions, seed=7, options=options),
+        _rollout(pool, actions, seed=7, options=options),
+        _old_rollout(2, actions, 7, options),
     )
-    new.close()
-    old.close()
+    pool.close()
+
+
+def test_world_rollout_is_the_gym_make_rollout():
+    world = swm.World(ENV_ID, num_envs=2, image_shape=(16, 16))
+    actions = _actions(world.envs.action_space, 30, seed=4)
+    rows = _rollout(world.envs, actions, seed=3)
+    for i in range(2):
+        env = gym.make(ENV_ID)
+        obs, _ = env.reset(seed=3 + i)
+        np.testing.assert_array_equal(rows[0]['observation'][i, 0], obs)
+        for t, action in enumerate(actions, 1):
+            obs, *_ = env.step(action[i])
+            np.testing.assert_array_equal(rows[t]['observation'][i, 0], obs)
+        env.close()
+    world.close()
 
 
 def test_constructor_arguments_match_the_old_env():
@@ -135,20 +177,25 @@ def test_constructor_arguments_match_the_old_env():
         'sparse_reward': True,
         'ceiling': 400.0,
     }
-    new, old = _pair(max_episode_steps=None, **kwargs)
-    actions = _actions(new.envs.action_space, 60, seed=2)
-    a = _rollout(new.envs, actions, seed=0)
-    b = _rollout(old.envs, actions, seed=0)
-    _assert_close(a, b)
-    truncated = [
-        t for t, step in enumerate(b[1:], 1) if step['truncated'].any()
-    ]
-    assert truncated and truncated[0] == 60
-    new.close()
-    old.close()
+    pool = SnvPool(ENV_ID, num_envs=2, **kwargs)
+    actions = _actions(pool.action_space, 130, seed=2)
+    a = _rollout(pool, actions, seed=0)
+    b = _old_rollout(2, actions, 0, **kwargs)
+
+    def first(rollout):
+        return next(
+            t
+            for t, step in enumerate(rollout[1:], 1)
+            if step['truncated'].any()
+        )
+
+    assert first(a) == first(b)
+    _assert_close(a[: first(b) + 1], b[: first(b) + 1])
+    pool.close()
 
 
-def test_start_variation_matches_the_old_env():
+def test_start_values_set_the_start():
+    """The old env ignored ``variation_values``; stable-envs applies them."""
     values = {
         'environment.start_height_ratio': np.float32(0.8),
         'environment.start_horizontal_offset': np.array(
@@ -156,15 +203,16 @@ def test_start_variation_matches_the_old_env():
         ),
         'environment.start_tilt': np.array([0.1, -0.05], np.float32),
     }
-    new, old = _pair()
-    options = {'variation_values': values}
-    actions = _actions(new.envs.action_space, 60, seed=3)
-    _assert_close(
-        _rollout(new.envs, actions, seed=1, options=options),
-        _rollout(old.envs, actions, seed=1, options=options),
-    )
-    new.close()
-    old.close()
+    pool = SnvPool(ENV_ID, num_envs=2)
+    _, infos = pool.reset(seed=1, options={'variation_values': values})
+    read = pool.variation_values()
+    for name, value in values.items():
+        np.testing.assert_allclose(read[name], [value] * 2, err_msg=name)
+    position = infos['observation'][:, 0, 10:13]
+    np.testing.assert_allclose(position[:, :2], [[1.0, -0.5]] * 2, atol=0.01)
+    _, default = SnvPool(ENV_ID, num_envs=2).reset(seed=1)
+    assert (position[:, 2] < default['observation'][:, 0, 12] - 40).all()
+    pool.close()
 
 
 def test_unsupported_arguments_raise():
@@ -221,7 +269,7 @@ def test_sampled_variation(names):
     old = legacy.RocketLandingEnv()
     for name in leaves:
         leaf = swm.utils.get_in(old.variation_space, name.split('.'))
-        assert values[name].dtype == np.asarray(leaf.value).dtype, name
+        assert values[name].dtype == leaf.dtype, name
     old.close()
     world.close()
 

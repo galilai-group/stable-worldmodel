@@ -2,7 +2,9 @@
 
 The old wrapper (``legacy/fetch.py``) steps Gymnasium-Robotics, so it is the
 reference for observations, rewards, flags, info columns and variation
-values.
+values. The rollouts compare each env with one old env made with its seed
+and no render mode: in the old ``World``, the render of each step changed
+the next PickAndPlace step of Gymnasium-Robotics.
 """
 
 import warnings
@@ -23,6 +25,20 @@ from .legacy import fetch as legacy  # noqa: E402
 TASKS = ('Reach', 'Push', 'Slide', 'PickAndPlace')
 IDS = [f'swm/Fetch{t}{k}-v3' for t in TASKS for k in ('', 'Dense', 'Dict')]
 OBJECT_IDS = [i for i in IDS if 'Reach' not in i]
+# After a PickAndPlace step, stable-envs computes the source observation
+# back from the State, which equals the source up to rounding.
+ROUNDING = {'rtol': 1e-12, 'atol': 1e-12}
+
+
+def _tolerance(env_id):
+    return ROUNDING if 'PickAndPlace' in env_id else {}
+
+
+def _same(a, b, tolerance, err_msg=''):
+    if tolerance:
+        np.testing.assert_allclose(a, b, err_msg=err_msg, **tolerance)
+    else:
+        np.testing.assert_array_equal(a, b, err_msg=err_msg)
 
 
 def _old_kwargs(env_id):
@@ -79,18 +95,46 @@ def _rollout(pool, actions, keys, **reset):
     return out
 
 
+def _old_rollout(env_id, num_envs, actions, keys, seed, **kwargs):
+    """``_rollout`` of one old env per row, made with seed ``seed + i``."""
+    envs = [
+        legacy.FetchWrapper(**_old_kwargs(env_id), **kwargs)
+        for _ in range(num_envs)
+    ]
+
+    def columns(obs, info):
+        if isinstance(obs, dict):
+            values = {**obs, **info}
+        else:
+            values = {'observation': obs, **info}
+        return {k: values[k] for k in keys}
+
+    def stack(rows):
+        return {k: np.stack([r[k] for r in rows])[:, None] for k in keys}
+
+    out = [
+        stack([columns(*e.reset(seed=seed + i)) for i, e in enumerate(envs)])
+    ]
+    for action in actions:
+        steps = [e.step(a) for e, a in zip(envs, action)]
+        out.append(
+            {
+                **stack([columns(s[0], s[4]) for s in steps]),
+                'reward': np.array([s[1] for s in steps], np.float32),
+                'terminated': np.array([s[2] for s in steps]),
+                'truncated': np.array([s[3] for s in steps]),
+            }
+        )
+    for env in envs:
+        env.close()
+    return out
+
+
 def _assert_same_rollout(new, old, **tolerance):
     assert len(new) == len(old)
     for t, (a, b) in enumerate(zip(new, old)):
         for key in b:
-            if tolerance:
-                np.testing.assert_allclose(
-                    a[key], b[key], err_msg=f'{key} {t}', **tolerance
-                )
-            else:
-                np.testing.assert_array_equal(
-                    a[key], b[key], err_msg=f'{key} {t}'
-                )
+            _same(a[key], b[key], tolerance, f'{key} {t}')
 
 
 def test_records():
@@ -107,6 +151,7 @@ def test_gym_make_matches_the_old_env(env_id):
     assert env.action_space == old.action_space
     obs, info = env.reset(seed=3)
     old_obs, old_info = old.reset(seed=3)
+    tolerance = _tolerance(env_id)
     np.testing.assert_equal(obs, old_obs)
     assert set(info) == set(old_info)
     for action in _actions(env.action_space, 60, seed=1):
@@ -114,13 +159,20 @@ def test_gym_make_matches_the_old_env(env_id):
         old_obs, old_reward, old_terminated, old_truncated, old_info = (
             old.step(action)
         )
-        np.testing.assert_equal(obs, old_obs)
+        if isinstance(obs, dict):
+            for key, value in old_obs.items():
+                _same(obs[key], value, tolerance, key)
+        else:
+            _same(obs, old_obs, tolerance)
         assert reward == old_reward
         assert (terminated, truncated) == (old_terminated, old_truncated)
         assert set(info) == set(old_info)
         for key, value in old_info.items():
             assert type(info[key]) is type(value), key
-            np.testing.assert_equal(info[key], value, err_msg=key)
+            if isinstance(value, np.ndarray):
+                _same(info[key], value, tolerance, key)
+            else:
+                assert info[key] == value, key
         if terminated or truncated:
             break
     assert truncated
@@ -149,26 +201,28 @@ def test_info_columns_match_the_old_env(env_id):
 
 @pytest.mark.parametrize('env_id', IDS)
 def test_rollouts_match_the_old_env(env_id):
-    new, old = _pair(env_id, num_envs=3)
-    actions = _actions(new.envs.action_space, 50)
+    world = swm.World(env_id, num_envs=3, image_shape=(32, 32))
+    actions = _actions(world.envs.action_space, 50)
     keys = _keys(env_id)
+    new = _rollout(world.envs, actions, keys, seed=5)
     _assert_same_rollout(
-        _rollout(new.envs, actions, keys, seed=5),
-        _rollout(old.envs, actions, keys, seed=5),
+        new,
+        _old_rollout(env_id, 3, actions, keys, 5),
+        **_tolerance(env_id),
     )
-    new.close()
-    old.close()
+    assert new[-1]['truncated'].all()
+    world.close()
 
 
 @pytest.mark.parametrize('env_id', ['swm/FetchReach-v3', *OBJECT_IDS[:3]])
 def test_set_values_match_the_old_env(env_id):
     values = {
-        'agent.start_position': [1.3, 0.8],
-        'goal.start_position': [1.2, 0.7, 0.4247],
+        'agent.start_position': np.array([1.3, 0.8]),
+        'goal.start_position': np.array([1.2, 0.7, 0.4247]),
     }
     if env_id in OBJECT_IDS:
-        values['block.start_position'] = [1.4, 0.65]
-        values['block.angle'] = [0.5]
+        values['block.start_position'] = np.array([1.4, 0.65])
+        values['block.angle'] = np.array([0.5])
     new, old = _pair(env_id)
     options = {'variation_values': values}
     actions = _actions(new.envs.action_space, 30, seed=2)
