@@ -29,7 +29,8 @@ register(
 
 register(
     id='swm/SimplePointMaze-v0',
-    entry_point='stable_worldmodel.envs.simple_point_maze:SimplePointMazeEnv',
+    entry_point='stable_worldmodel.envs.snv:SnvEnv',
+    kwargs={'env_name': 'swm/SimplePointMaze-v0'},
 )
 
 register(
@@ -120,7 +121,8 @@ register(
 
 register(
     id='swm/Piecewise-v0',
-    entry_point='stable_worldmodel.envs.piecewise.piecewise_env:PiecewiseEnv',
+    entry_point='stable_worldmodel.envs.snv:SnvEnv',
+    kwargs={'env_name': 'swm/Piecewise-v0'},
 )
 
 _GYM_CONTROL = 'stable_worldmodel.envs.gymnasium_control'
