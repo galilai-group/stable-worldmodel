@@ -1,6 +1,9 @@
+"""SWM Fetch wrapper before stable-envs, kept as a reference."""
+
 import logging
 
 import gymnasium as gym
+import gymnasium_robotics
 import numpy as np
 from stable_worldmodel import spaces as swm_spaces
 
@@ -10,6 +13,8 @@ except ImportError:
     mujoco = None
 
 logger = logging.getLogger(__name__)
+
+gym.register_envs(gymnasium_robotics)
 
 DEFAULT_VARIATIONS = (
     'table.color',

@@ -11,6 +11,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
+import zlib
+
 import gymnasium as gym
 import numpy as np
 import torch
@@ -22,7 +24,8 @@ class Record:
 
     Attributes:
         cls: stable-envs class name, as ``stable_envs.make`` takes it.
-        env_name: Value of the ``env_name`` info column.
+        env_name: Value of the ``env_name`` info column, or None if the id
+            has no such column.
         observation_space: Space of the observation of one env.
         observation: State names that make the observation, in order. One
             name ``'observation'`` gives an array observation; other names
@@ -49,10 +52,27 @@ class Record:
             ``[0, 1]``; each stable-envs leaf gets it as uint8. If not empty,
             the SWM variation space has a ``physics`` group with the
             stable-envs ``physics.*`` leaves and these leaves.
+        arguments: SWM constructor arguments that map to stable-envs
+            constructor arguments by a function. The function takes the
+            value and returns stable-envs arguments; dict values merge.
+        select: Function that takes the SWM constructor arguments and
+            returns the id whose record applies, or None. It removes the
+            arguments that it reads.
+        swm_args: SWM constructor arguments that the pool keeps for itself
+            and does not give to stable-envs.
+        resolution: Size of the frames that ``render`` of the SWM env gave,
+            resized from ``render_size``, or None for ``render_size``. The
+            ``resolution`` argument changes it.
+        source_names: Whether the state router reads each key of
+            ``env.source_info`` as the name ``source_info.<key>``.
+        step_info: State router names that the info of a ``gym.make`` env
+            has after a step only. Their values are NumPy scalars.
+        swm_variation: Class of the SWM variation leaves of the id, or None
+            for the stable-envs leaves. See :class:`FetchVariation`.
     """
 
     cls: str
-    env_name: str
+    env_name: str | None
     observation_space: gym.Space
     observation: tuple[str, ...]
     info: tuple[str, ...] = ()
@@ -64,21 +84,35 @@ class Record:
     render_size: int = 224
     env_ids: dict[str, dict] = field(default_factory=dict)
     colors: dict[str, tuple] = field(default_factory=dict)
+    arguments: dict[str, Any] = field(default_factory=dict)
+    select: Any = None
+    swm_args: tuple[str, ...] = ()
+    resolution: int | None = None
+    source_names: bool = False
+    step_info: tuple[str, ...] = ()
+    swm_variation: Any = None
 
-    def make_kwargs(self, kwargs: dict) -> tuple[dict, dict]:
+    def make_kwargs(self, kwargs: dict) -> tuple[dict, dict, dict]:
         """Split SWM ``kwargs`` for stable-envs.
 
         Returns:
-            The constructor arguments, and the ``{leaf: value}`` variation
-            to install after construction.
+            The constructor arguments, the ``{leaf: value}`` variation to
+            install after construction, and the ``swm_args``.
 
         Raises:
             NotImplementedError: If ``render_mode`` is not ``'rgb_array'``.
             ValueError: If ``env_id`` is not one of ``env_ids``.
         """
-        out, variation = {}, {}
+        out, variation, own = {}, {}, {}
         for key, value in kwargs.items():
-            if key == 'render_mode':
+            if key in self.swm_args:
+                own[key] = value
+            elif key in self.arguments:
+                for name, mapped in self.arguments[key](value).items():
+                    if isinstance(mapped, dict):
+                        mapped = {**out.get(name, {}), **mapped}
+                    out[name] = mapped
+            elif key == 'render_mode':
                 if value not in (None, 'rgb_array'):
                     raise NotImplementedError(
                         f'{self.cls} on stable-envs renders only rgb_array'
@@ -94,7 +128,7 @@ class Record:
                 variation[self.variation[key]] = int(value)
             else:
                 out[self.renames.get(key, key)] = value
-        return out, variation
+        return out, variation, own
 
 
 def _cat(*parts):
@@ -191,6 +225,329 @@ _MOUNTAIN_CAR_COLORS = {
     ),
 }
 _MOUNTAIN_CAR_SPACE = _box([0.6, 0.07], [-1.2, -0.07])
+
+FETCH_DEFAULT_VARIATIONS = (
+    'table.color',
+    'object.color',
+    'light.intensity',
+    'background.color',
+    'camera.angle_delta',
+)
+_FETCH_TASKS = ('Reach', 'Push', 'Slide', 'PickAndPlace')
+# Diffuse light of ``light0`` in the Gymnasium-Robotics Fetch models.
+_FETCH_LIGHT0 = 0.8
+
+
+def _fetch_space(has_object: bool, mass: float):
+    """SWM variation space of a Fetch id, as the SWM Fetch wrapper had it."""
+    from stable_worldmodel import spaces as swm_spaces
+
+    def box(low, high, init, shape=None):
+        return swm_spaces.Box(
+            low=low,
+            high=high,
+            shape=shape,
+            dtype=np.float64,
+            init_value=np.array(init, dtype=np.float64),
+        )
+
+    def group(**leaves):
+        return swm_spaces.Dict(leaves)
+
+    space = {
+        'table': group(color=box(0.0, 1.0, [0.3, 0.3, 0.3], (3,))),
+        'object': group(color=box(0.0, 1.0, [0.8, 0.1, 0.1], (3,))),
+        'background': group(color=box(0.0, 1.0, [0.1, 0.1, 0.1], (3,))),
+        'light': group(intensity=box(0.0, 1.0, [0.7], (1,))),
+        'camera': group(angle_delta=box(-10.0, 10.0, [[0.0, 0.0]], (1, 2))),
+        'agent': group(
+            start_position=box(
+                np.array([1.25, 0.6]), np.array([1.45, 0.9]), [1.3418, 0.7491]
+            )
+        ),
+        'goal': group(
+            start_position=box(
+                np.array([1.15, 0.6, 0.4247]),
+                np.array([1.45, 0.9, 0.4247]),
+                [1.3, 0.74, 0.4247],
+            )
+        ),
+        'rendering': group(
+            transparent_arm=swm_spaces.Discrete(2, init_value=0)
+        ),
+    }
+    if has_object:
+        space['block'] = group(
+            start_position=box(
+                np.array([1.15, 0.6]), np.array([1.45, 0.9]), [1.3, 0.74]
+            ),
+            angle=box(-np.pi, np.pi, [0.0], (1,)),
+            mass=box(0.01, 50.0, [mass], (1,)),
+        )
+    return swm_spaces.Dict(space)
+
+
+class FetchVariation:
+    """SWM variation leaves of a Fetch id.
+
+    The leaves have the names, bounds and defaults of the SWM Fetch
+    wrapper. stable-envs takes these names as reset options and draws them
+    with the rules of that wrapper. A reset whose options name no leaf
+    samples :data:`FETCH_DEFAULT_VARIATIONS`. Each ``init_value`` leaf that a
+    reset does not sample or set is given to stable-envs as a value of
+    that reset. The value of each leaf is read back from the State and
+    the stable-envs leaves. ``object.color`` of Reach, which has no object,
+    is kept by SWM.
+
+    Args:
+        pool: The pool of the id.
+        init_value: ``{leaf: value}`` defaults of the SWM leaves.
+    """
+
+    def __init__(self, pool, init_value: dict | None = None):
+        self.pool = pool
+        names = set(pool.env.variation_names)
+        self.has_object = 'block.mass' in names
+        mass = 0.0
+        if self.has_object:
+            mass = float(
+                pool.env.variation_space['block']['mass'].init_value[0]
+            )
+        self.space = _fetch_space(self.has_object, mass)
+        self.init = dict(init_value or {})
+        if self.init:
+            self.space.set_init_value(self.init)
+        self.local = {}
+        if not self.has_object:
+            leaf = self.space['object']['color']
+            self.local['object.color'] = np.tile(
+                leaf.init_value, (pool.num_envs, 1)
+            )
+
+    def leaves(self) -> list[str]:
+        return self.space.names()
+
+    def _leaf(self, name):
+        node = self.space
+        for part in name.split('.'):
+            node = node[part]
+        return node
+
+    def options(self, options, rows, seeds, given):
+        """Reset options for stable-envs, and the SWM-kept leaves to set."""
+        out = dict(options or {})
+        names = out.get('variation', FETCH_DEFAULT_VARIATIONS)
+        sampled = self.pool._watched(names)
+        unknown = [n for n in sampled if n not in self.leaves()]
+        if unknown:
+            raise ValueError(f'unknown Fetch variation leaves: {unknown}')
+        values = dict(out.get('variation_values', {}))
+        for key, value in self.init.items():
+            if key not in sampled and key not in values:
+                values[key] = value
+        idx = np.flatnonzero(rows)
+        local = {}
+        for name, current in self.local.items():
+            leaf = self._leaf(name)
+            new = current.copy()
+            new[idx] = leaf.init_value
+            if name in sampled:
+                tag = zlib.crc32(name.encode())
+                for i in idx:
+                    rng = (
+                        np.random.default_rng((int(seeds[i]), tag))
+                        if given[i]
+                        else self.pool._rng
+                    )
+                    new[i] = rng.uniform(leaf.low, leaf.high)
+            if name in values:
+                value = np.asarray(values.pop(name), np.float64)
+                value = value.reshape(-1, *leaf.shape)
+                many = len(value) == len(new) > 1
+                new[idx] = value[idx] if many else value[0]
+            local[name] = new
+        out['variation'] = [n for n in sampled if n not in self.local]
+        if values:
+            out['variation_values'] = values
+        else:
+            out.pop('variation_values', None)
+        return out, local
+
+    def commit(self, local):
+        self.local.update(local)
+
+    def values(self) -> dict[str, np.ndarray]:
+        """``{SWM leaf: (num_envs, ...)}`` values of each env."""
+        state = self.pool.state
+        snv = self.pool._variation
+        b = self.pool.num_envs
+        read = {
+            'table.color': snv['table.color'],
+            'background.color': snv['sky.color'],
+            'light.intensity': snv['light.diffuse'].double() * _FETCH_LIGHT0,
+            'camera.angle_delta': state['task.camera_angle_delta'],
+            'agent.start_position': state['task.initial_gripper_xpos'][:, :2],
+            'goal.start_position': state['goal'],
+            'rendering.transparent_arm': snv['rendering.transparent_arm'],
+        }
+        if self.has_object:
+            read['object.color'] = snv['object.color']
+            read['block.start_position'] = state[
+                'task.initial_object_position'
+            ][:, :2]
+            read['block.angle'] = state['task.initial_object_angle']
+            read['block.mass'] = snv['block.mass']
+        read.update(self.local)
+        out = {}
+        for name, value in read.items():
+            leaf = self._leaf(name)
+            if torch.is_tensor(value):
+                value = value.detach().cpu().numpy()
+            out[name] = (
+                np.asarray(value).reshape(b, *leaf.shape).astype(leaf.dtype)
+            )
+        return out
+
+    def sync(self, values, row: int = 0):
+        """Set the value of each SWM leaf to the value of env ``row``."""
+        for name in self.leaves():
+            leaf = self._leaf(name)
+            value = values[name][row]
+            if hasattr(leaf, 'low'):
+                value = np.clip(value, leaf.low, leaf.high).astype(leaf.dtype)
+            else:
+                value = int(value)
+            leaf.set_value(value)
+
+
+def _fetch_record(task: str, dense: bool, flat: bool) -> Record:
+    """Record of the Fetch task with the dense or sparse reward and a flat
+    or dict observation."""
+    reward = 'Dense' if dense else ''
+    cls = f'Fetch{task}{reward or ("" if flat else "Dict")}'
+    n = 10 if task == 'Reach' else 25
+    goal = gym.spaces.Box(-np.inf, np.inf, (3,), np.float64)
+    names = {
+        'proprio': 'source_info.observation',
+        'goal_state': 'source_info.desired_goal',
+        'state': lambda s: _cat(
+            s['source_info.observation'], s['source_info.desired_goal']
+        ).float(),
+        'is_success': 'source_info.is_success',
+    }
+    if flat:
+        space = gym.spaces.Box(-np.inf, np.inf, (n + 3,), np.float32)
+        observation = ('observation',)
+        names['observation'] = 'state'
+    else:
+        space = gym.spaces.Dict(
+            {
+                'observation': gym.spaces.Box(
+                    -np.inf, np.inf, (n,), np.float64
+                ),
+                'achieved_goal': goal,
+                'desired_goal': goal,
+            }
+        )
+        observation = ('observation', 'achieved_goal', 'desired_goal')
+        for key in observation:
+            names[key] = f'source_info.{key}'
+    return Record(
+        cls=cls,
+        env_name=f'Fetch{task}{reward}-v4',
+        observation_space=space,
+        observation=observation,
+        info=('proprio', 'state', 'goal_state'),
+        names=names,
+        render_size=480,
+        resolution=224,
+        swm_args=('init_value', 'resolution'),
+        select=_fetch_select,
+        source_names=True,
+        step_info=('is_success',),
+        swm_variation=FetchVariation,
+    )
+
+
+def _fetch_select(swm_id: str, kwargs: dict) -> Record | None:
+    """Record for the ``env_id`` and ``flatten`` arguments of a Fetch id."""
+    if 'env_id' not in kwargs and 'flatten' not in kwargs:
+        return None
+    record = RECORDS[swm_id]
+    env_id = kwargs.pop('env_id', record.env_name)
+    flat = kwargs.pop('flatten', record.observation == ('observation',))
+    for task in _FETCH_TASKS:
+        for dense in (False, True):
+            name = f'Fetch{task}{"Dense" if dense else ""}-v4'
+            if env_id == name:
+                return _fetch_record(task, dense, bool(flat))
+    raise ValueError(
+        f'Fetch on stable-envs takes env_id FetchReach-v4, FetchPush-v4, '
+        f'FetchSlide-v4, FetchPickAndPlace-v4 or their Dense-v4 ids, got '
+        f'{env_id!r}'
+    )
+
+
+def _fetch_records() -> dict[str, Record]:
+    out = {}
+    for task in _FETCH_TASKS:
+        out[f'swm/Fetch{task}-v3'] = _fetch_record(task, False, True)
+        out[f'swm/Fetch{task}Dense-v3'] = _fetch_record(task, True, True)
+        out[f'swm/Fetch{task}Dict-v3'] = _fetch_record(task, False, False)
+    return out
+
+
+def _simulator(name):
+    return lambda value: {'simulator_config': {name: value}}
+
+
+def _angle_representation(value):
+    if value != 'quaternion':
+        raise ValueError(
+            'PyFlytRocketLanding on stable-envs takes only '
+            f"angle_representation='quaternion', got {value!r}"
+        )
+    return {}
+
+
+def _render_resolution(value):
+    height, width = (int(v) for v in value)
+    if height != width:
+        raise ValueError(
+            'PyFlytRocketLanding on stable-envs draws square frames; '
+            f'render_resolution must be (n, n), got {tuple(value)}'
+        )
+    return {'size': height}
+
+
+_ROCKET = Record(
+    cls='PyFlytRocketLanding',
+    env_name=None,
+    observation_space=gym.spaces.Box(
+        low=np.array([-np.inf] * 29 + [0.0]),
+        high=np.array([np.inf] * 29 + [1.0]),
+        dtype=np.float64,
+    ),
+    observation=('observation',),
+    names={'observation': 'current.wrapper.state'},
+    source_info=True,
+    goal=True,
+    render_size=480,
+    arguments={
+        **{
+            name: _simulator(name)
+            for name in (
+                'sparse_reward',
+                'ceiling',
+                'max_displacement',
+                'max_duration_seconds',
+                'agent_hz',
+            )
+        },
+        'angle_representation': _angle_representation,
+        'render_resolution': _render_resolution,
+    },
+)
 
 _WS = 512
 
@@ -324,6 +681,8 @@ RECORDS: dict[str, Record] = {
         },
         500,
     ),
+    **_fetch_records(),
+    'swm/PFRocketLanding-v0': _ROCKET,
 }
 
 
@@ -369,6 +728,8 @@ class SnvEnv(gym.Env):
     def reset(self, *, seed: int | None = None, options: dict | None = None):
         super().reset(seed=seed)
         _, infos = self._pool.reset(seed=seed, options=options)
+        if self._pool._swm is not None:
+            self._pool._swm.sync(self._pool.variation_values())
         return self._observation(infos), self._info(infos)
 
     def step(self, action):
@@ -380,11 +741,19 @@ class SnvEnv(gym.Env):
             float(infos['reward'][0, 0]),
             bool(terminated[0]),
             bool(truncated[0]),
-            self._info(infos),
+            self._info(infos, step=True),
         )
 
     def render(self):
-        return self._pool.env.render()[0].cpu().numpy()
+        frame = self._pool.env.render()[:1]
+        size = self._pool.resolution
+        if size is not None and frame.shape[1] != size:
+            from torchvision.transforms.v2.functional import resize
+
+            chw = frame.permute(0, 3, 1, 2)
+            frame = resize(chw, [size, size], antialias=True)
+            frame = frame.permute(0, 2, 3, 1)
+        return frame[0].cpu().numpy()
 
     def close(self):
         self._pool.close()
@@ -400,7 +769,7 @@ class SnvEnv(gym.Env):
             return infos['observation'][0, 0].copy()
         return {k: infos[k][0, 0].copy() for k in names}
 
-    def _info(self, infos):
+    def _info(self, infos, step=False):
         observation = self._record.observation
         keys = [k for k in self._pool.columns if k not in observation]
         keys += [k for k in infos if k.startswith('variation.')]
@@ -410,7 +779,12 @@ class SnvEnv(gym.Env):
         for k in keys:
             value = infos[k][0, 0]
             info[k] = value.item() if value.ndim == 0 else value.copy()
-        info['env_name'] = self._pool.env_name
+        if self._pool.env_name is not None:
+            info['env_name'] = self._pool.env_name
+        if step:
+            for name in self._record.step_info:
+                value = self._pool.state[name][0]
+                info[name] = value.detach().cpu().numpy()[()]
         return info
 
 

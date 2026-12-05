@@ -1,3 +1,5 @@
+"""SWM rocket landing env before stable-envs, kept as a reference."""
+
 from __future__ import annotations
 
 import os

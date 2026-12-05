@@ -26,7 +26,7 @@ dependencies = [
   "rich",
   "hydra-core",
   "typing-extensions>=4.5",
-  "stable-envs @ git+https://github.com/galilai-group/stable-envs@32255a14b76812e033ffc7b516184361ee18967b",
+  "stable-envs @ git+https://github.com/galilai-group/stable-envs@73fd268bd96e0bd4bac30fd9d5da24306473a6db",
 ]
 
 [project.scripts]
@@ -52,20 +52,29 @@ data = [
 ]
 
 env = [
-    "stable-envs[pusht,navigation,classic] @ git+https://github.com/galilai-group/stable-envs@32255a14b76812e033ffc7b516184361ee18967b",
+    "stable-envs[pusht,navigation,classic] @ git+https://github.com/galilai-group/stable-envs@73fd268bd96e0bd4bac30fd9d5da24306473a6db",
     "pygame",
     "pymunk",
     "shapely",
     "ogbench",
     "minigrid",
     "gymnasium[all]",
-    "gymnasium-robotics",
-    # gymnasium-robotics 1.4.2 fails its joint-type checks with MuJoCo 3.12.
-    "mujoco<3.12",
     "opencv-python-headless",
     "stable_baselines3>=2.0.0",
     "craftax>=1.5.0",
     "ale-py",
+]
+
+# The Fetch ids. stable-envs runs them on MuJoCo 3.11, which other MuJoCo
+# families do not take, so they have an extra of their own.
+fetch = [
+    "stable-envs[robotics] @ git+https://github.com/galilai-group/stable-envs@73fd268bd96e0bd4bac30fd9d5da24306473a6db",
+]
+
+# swm/PFRocketLanding-v0 and its expert policy.
+rocket = [
+    "stable-envs[rocket] @ git+https://github.com/galilai-group/stable-envs@73fd268bd96e0bd4bac30fd9d5da24306473a6db",
+    "cvxpy",
 ]
 
 format = [
@@ -104,6 +113,13 @@ dev = [
 [build-system]
 requires = ["uv_build>=0.9.21,<0.10.0"]
 build-backend = "uv_build"
+
+# PyFlyt 0.29.0 declares numpy<2 but runs on numpy 2, as stable-envs does.
+# This replaces its metadata for uv only; pip still resolves numpy<2.
+[[tool.uv.dependency-metadata]]
+name = "pyflyt"
+version = "0.29.0"
+requires-dist = ["numba", "numpy", "scipy", "gymnasium", "pettingzoo", "pybullet", "pyyaml"]
 
 [tool.uv.build-backend]
 module-root = "."

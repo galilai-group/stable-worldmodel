@@ -10,6 +10,14 @@ external_links:
 
 A collection of 3D contact-rich manipulation environments built using the [Gymnasium Robotics](https://github.com/Farama-Foundation/Gymnasium-Robotics) API. The environments use the [MuJoCo](https://mujoco.org/) physics engine to simulate diverse robotic kinematics, explicitly tracking continuous-control primitives like reaching, pushing, sliding, and pick-and-place dynamics.
 
+The Fetch ids run on [stable-envs](https://github.com/galilai-group/stable-envs), which keeps the Gymnasium-Robotics dynamics, rewards, observations and time limit and steps all the envs of a `World` as one batch. stable-envs runs them on MuJoCo 3.11, so they have their own extra:
+
+```bash
+pip install 'stable-worldmodel[fetch]'
+```
+
+The `env_id`, `flatten`, `resolution` and `init_value` arguments still apply. stable-envs draws the frames at 480 x 480 and `World` resizes them to `image_shape`. `compute_reward` is not available on these envs.
+
 ```python
 import stable_worldmodel as swm
 
@@ -55,7 +63,7 @@ An agent controls a 7-DoF Fetch robotic arm. The agent manipulates explicit Cart
 | Observation Space (Push/Slide/Pick) | `Box(-inf, inf, shape=(28,))` — Flattened `observation` + `desired_goal` arrays |
 | Reward | Standard sparse/dense task rewards depending on upstream configurations |
 | Episode Length | 50 steps (default) |
-| Render Size | Configurable via `resolution=224` on init |
+| Render Size | 480, resized to `image_shape`; `env.render()` gives `resolution` (224 by default) |
 | Physics | MuJoCo |
 
 ### Task Types

@@ -1,8 +1,5 @@
-from .expert_policy import ExpertPolicy
-from .pyflyt_rocketlanding import RocketLandingEnv
+from stable_worldmodel.policy.experts.rocket_landing import (
+    RocketLandingExpert as ExpertPolicy,
+)
 
-
-__all__ = [
-    'RocketLandingEnv',
-    'ExpertPolicy',
-]
+__all__ = ['ExpertPolicy']
