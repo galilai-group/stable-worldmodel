@@ -683,7 +683,13 @@ def _mse(a, b):
 @pytest.mark.parametrize('colors', ['default', 'set'])
 @pytest.mark.parametrize('env_id', FLAT)
 def test_frames_against_the_old_renderer(env_id, colors):
-    """Raw MSE of the frames of the same states, at 480, 224 and 64."""
+    """Raw MSE of the frames of one old env per seed, at 480, 224 and 64.
+
+    The old frames draw the mocap marker at the source's mocap target, and
+    stable-envs at the gripper pose of the State; with the old marker moved
+    there, the native frames agree. The render of each old PickAndPlace step
+    changes its next step, so those states drift apart.
+    """
     n = 2
     options = {'variation': []}
     if colors == 'set':
@@ -697,8 +703,8 @@ def test_frames_against_the_old_renderer(env_id, colors):
         for _ in range(n)
     ]
     for i, old in enumerate(olds):
-        old.reset(seed=i, options=options)
-    errors = {480: [], 224: [], 64: []}
+        old.reset(seed=3 + i, options=options)
+    errors = {480: [], 224: [], 64: [], 'marker': []}
     actions = _actions(pools[224].action_space, 8, seed=4)
     infos = {
         size: pool.reset(seed=3, options=options)[1]
@@ -707,22 +713,32 @@ def test_frames_against_the_old_renderer(env_id, colors):
     for k in range(len(actions) + 1):
         native = pools[224].env.render().numpy()
         for i, old in enumerate(olds):
-            _write(old, pools[224], i)
+            u = old.unwrapped
             small = old.render()
-            errors[480].append(_mse(native[i], old.unwrapped.render()))
+            errors[480].append(_mse(native[i], u.render()))
             errors[224].append(_mse(infos[224]['pixels'][i, 0], small))
             pil = Image.fromarray(small).resize((64, 64), Image.BILINEAR)
             errors[64].append(_mse(infos[64]['pixels'][i, 0], pil))
+            mocap = u.data.mocap_pos.copy(), u.data.mocap_quat.copy()
+            u.data.mocap_pos[0] = pools[224].state[i]['controller.position']
+            u.data.mocap_quat[0] = pools[224].state[i]['controller.quaternion']
+            errors['marker'].append(_mse(native[i], u.render()))
+            u.data.mocap_pos[:], u.data.mocap_quat[:] = mocap
         if k < len(actions):
+            for i, old in enumerate(olds):
+                old.step(actions[k][i])
             infos = {
                 size: pool.step(actions[k])[-1] for size, pool in pools.items()
             }
     mse = {size: float(np.mean(v)) for size, v in errors.items()}
     print(
         f'{env_id} {colors} colours frame MSE: native 480 {mse[480]:.2f}, '
-        f'image_shape 224 {mse[224]:.2f}, image_shape 64 {mse[64]:.2f}'
+        f'image_shape 224 {mse[224]:.2f}, image_shape 64 {mse[64]:.2f}, '
+        f'native 480 with the old marker moved {mse["marker"]:.2f}'
     )
     assert max(mse.values()) < FRAME_MSE
+    if 'PickAndPlace' not in env_id:
+        assert mse['marker'] < 1.0
     for old in olds:
         old.close()
     for pool in pools.values():
