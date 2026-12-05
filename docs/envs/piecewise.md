@@ -111,9 +111,9 @@ world.reset(options={'variation': ['all']})
 This environment includes a built-in analytical expert policy that inverts the motion equation to go towards the goal:
 
 ```python
-from stable_worldmodel.envs.piecewise.expert_policy import ExpertPolicy
+from stable_worldmodel.policy import PiecewiseExpert
 
-policy = ExpertPolicy(action_noise=0.0, action_repeat_prob=0.0)
+policy = PiecewiseExpert(action_noise=0.0, action_repeat_prob=0.0)
 world.set_policy(policy)
 ```
 
