@@ -26,9 +26,20 @@ from stable_worldmodel.policy import RandomPolicy, TwoRoomExpert
 from stable_worldmodel.world import SnvPool
 from stable_worldmodel.world.snv_pool import stack_options
 
-# The ids whose stable-envs class is installed; the MuJoCo 3.17 families
-# install in the mujoco-317 CI job only.
-IDS = sorted(k for k, r in RECORDS.items() if r.cls in snv.list_envs())
+
+def _builds(cls):
+    """Whether the stable-envs class builds here; the MuJoCo 3.17 families
+    build in the mujoco-317 CI job only."""
+    if cls not in snv.list_envs():
+        return False
+    try:
+        snv.make(cls, num_envs=1).close()
+    except (ImportError, RuntimeError):
+        return False
+    return True
+
+
+IDS = sorted(k for k, r in RECORDS.items() if _builds(r.cls))
 DUMMY = 'swm-test/SnvDummy-v0'
 
 
