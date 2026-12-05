@@ -55,8 +55,34 @@ def test_info_columns_match_the_gymnasium_path(env_id):
             assert new.infos[key] == old.infos[key]
             continue
         assert np.shape(new.infos[key]) == np.shape(old.infos[key]), key
+        assert _dtype(new.infos[key]) == _dtype(old.infos[key]), key
     new.close()
     old.close()
+
+
+def _dtype(value):
+    if torch.is_tensor(value):
+        return np.dtype(str(value.dtype).removeprefix('torch.'))
+    return np.asarray(value).dtype
+
+
+@pytest.mark.parametrize('env_id', IDS)
+def test_gym_make_info_matches_the_old_env(env_id):
+    infos = {}
+    for name in (env_id, _old_id(env_id)):
+        env = gym.make(name)
+        env.reset(seed=0)
+        infos[name] = env.step(env.action_space.sample())[-1]
+        env.close()
+    new, old = infos[env_id], infos[_old_id(env_id)]
+    assert set(new) == set(old)
+    for key, value in old.items():
+        assert type(new[key]) is type(value) or (
+            isinstance(new[key], np.ndarray) and isinstance(value, np.ndarray)
+        ), key
+        if isinstance(value, np.ndarray):
+            assert new[key].dtype == value.dtype, key
+            assert new[key].shape == value.shape, key
 
 
 def test_pusht_collect_round_trip(tmp_path):

@@ -104,7 +104,7 @@ def _two_room_doors(s):
 
 
 def _distance(s):
-    return (s.agent.position - s.target.position).norm(dim=-1)
+    return (s.agent.position - s.target.position).norm(dim=-1).double()
 
 
 _WS = 512
@@ -241,11 +241,15 @@ class SnvEnv(gym.Env):
         return {k: infos[k][0, 0].copy() for k in names}
 
     def _info(self, infos):
-        keys = [*self._pool.columns]
+        observation = self._record.observation
+        keys = [k for k in self._pool.columns if k not in observation]
         keys += [k for k in infos if k.startswith('variation.')]
         if 'goal' in infos:
             keys.append('goal')
-        info = {k: infos[k][0, 0].copy() for k in keys}
+        info = {}
+        for k in keys:
+            value = infos[k][0, 0]
+            info[k] = value.item() if value.ndim == 0 else value.copy()
         info['env_name'] = self._record.env_name
         return info
 
