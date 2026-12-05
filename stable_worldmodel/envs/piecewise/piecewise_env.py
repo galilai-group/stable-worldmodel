@@ -1,22 +1,21 @@
-"""Deprecated: use ``gym.make('swm/Piecewise-v0')`` or ``swm.World``."""
+"""Deprecated: make Piecewise with ``gym.make('swm/Piecewise-v0')``.
 
-import warnings
+``swm/Piecewise-v0`` runs on stable-envs. ``PiecewiseEnv`` makes the same
+env as ``gym.make`` for one release and takes the arguments of the old
+class.
+"""
 
-from stable_worldmodel.envs.snv.env import SnvEnv
+from stable_worldmodel.envs.snv.env import deprecated_env, deprecated_module
 
-warnings.warn(
-    'stable_worldmodel.envs.piecewise.piecewise_env is deprecated; use '
-    "gym.make('swm/Piecewise-v0'), which runs on stable-envs",
-    DeprecationWarning,
-    stacklevel=2,
+deprecated_module(
+    'stable_worldmodel.envs.piecewise.piecewise_env',
+    "make the env with gym.make('swm/Piecewise-v0')",
 )
 
-
-class PiecewiseEnv(SnvEnv):
-    """``swm/Piecewise-v0`` on stable-envs, with the old constructor."""
-
-    def __init__(self, render_mode: str = 'rgb_array', **kwargs):
-        super().__init__('swm/Piecewise-v0', render_mode=render_mode, **kwargs)
-
+PiecewiseEnv = deprecated_env(
+    'swm/Piecewise-v0',
+    'PiecewiseEnv',
+    ('render_mode', 'render_target', 'grid_n', 'init_value'),
+)
 
 __all__ = ['PiecewiseEnv']
