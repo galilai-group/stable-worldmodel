@@ -30,7 +30,12 @@ def _two_room_doors(s):
 
 
 def _distance(s):
-    return (s.agent.position - s.target.position).norm(dim=-1).double()
+    """float64 distance with the rounding of the 2-element CPU
+    ``torch.norm`` of the SWM env, as stable-envs computes it in step."""
+    delta = (s.agent.position - s.target.position).double()
+    first = delta[:, 0].square().float()
+    squared = torch.addcmul(first.double(), delta[:, 1], delta[:, 1]).float()
+    return squared.double().sqrt().float().double()
 
 
 def _first(row: dict, *keys):
@@ -44,10 +49,12 @@ class TwoRoomAdapter(Adapter):
     """SWM TwoRoom settings on stable-envs.
 
     ``render_target=True`` sets the default of the
-    ``rendering.render_target`` leaf. A dataset row starts the agent at
-    ``pos_agent`` (or ``proprio``) and puts the target at the goal row's
-    ``goal_pos_agent`` (or ``goal_proprio``), as the ``_set_state`` and
-    ``_set_goal_state`` calls of ``scripts/plan/config/tworoom.yaml`` did.
+    ``rendering.render_target`` leaf. A step reads the observation and
+    the info columns from the stable-envs step output. A dataset row starts
+    the agent at ``pos_agent`` (or ``proprio``) and puts the target at the
+    goal row's ``goal_pos_agent`` (or ``goal_proprio``), as the
+    ``_set_state`` and ``_set_goal_state`` calls of
+    ``scripts/plan/config/tworoom.yaml`` did.
     """
 
     def configure(self, kwargs) -> Config:
@@ -57,6 +64,14 @@ class TwoRoomAdapter(Adapter):
             init_value.setdefault('rendering.render_target', 1)
             kwargs['init_value'] = init_value
         return super().configure(kwargs)
+
+    def columns(self, state, out, source, rows):
+        if out is None:
+            return super().columns(state, out, source, rows)
+        info = out['info']
+        cols = {'observation': out['observation']}
+        cols.update({k: info[k] for k in self.record.info})
+        return cols
 
     def dataset_options(self, init_row, goal_row):
         return {
