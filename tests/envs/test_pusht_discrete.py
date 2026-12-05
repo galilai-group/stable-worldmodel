@@ -3,6 +3,8 @@
 The same-state tests start the old env in the state of the new env, write
 the new state into the old env before each step, and step both with the
 same polar bins, so each step compares one transition from the same state.
+The old env gets the bins as integers: ``PushTWeakPolicy`` gives float32
+bins, and the old quantizer then computes the offset in float32.
 """
 
 import importlib
@@ -13,7 +15,6 @@ import numpy as np
 import pytest
 
 import stable_worldmodel as swm
-from stable_worldmodel.envs.pusht.env import PushT as OldPushT
 from stable_worldmodel.envs.quantizer import PolarQuantizer
 from stable_worldmodel.policy import PushTWeakPolicy, RandomPolicy
 from stable_worldmodel.world import EnvPool, SnvPool
@@ -32,10 +33,6 @@ from .test_snv_pusht_tworoom import (
 
 ID = 'swm/PushT-Discrete-v1'
 N = 4
-# stable-envs casts the dequantized offset to float32; the old env kept it
-# in float64. Old steps that take the float32 offset of stable-envs agree
-# to TOLERANCE.
-DISCRETE_TOLERANCE = 1e-3
 
 
 def _old_id():
@@ -65,26 +62,15 @@ def _olds(pool, infos, **kwargs):
     return olds
 
 
-def _old_step(old, action, float32):
-    """Step the old env; with ``float32``, with the float32 offset that
-    stable-envs computes from the bins (float64 torch trigonometry)."""
-    if not float32:
-        return old.step(action)
-    import torch
-
-    polar = (
-        torch.as_tensor(np.asarray(action), dtype=torch.float64) + 0.5
-    ) / 16
-    theta = polar[1] * (2 * np.pi)
-    offset = torch.stack((polar[0] * theta.cos(), polar[0] * theta.sin()))
-    return OldPushT.step(old, offset.to(torch.float32).numpy())
+def _old_step(old, action):
+    """Step the old env with the integer bins of ``action``."""
+    return old.step(np.asarray(action).astype(np.int64))
 
 
-def _rollout(pool, actions, steps, seed, float32=False, **kwargs):
+def _rollout(pool, actions, steps, seed, **kwargs):
     """Step ``pool`` and one old env per env from the same states.
 
-    ``actions(infos)`` gives the bins of a step. With ``float32``, the old
-    env steps with the float32 offset of the bins. Returns the largest error
+    ``actions(infos)`` gives the bins of a step. Returns the largest error
     of each compared value, the number of steps with a block contact and
     the number of terminations. A row with a contact at reset keeps the
     Pymunk solver cache of the old env's own reset, so its first step is
@@ -102,7 +88,7 @@ def _rollout(pool, actions, steps, seed, float32=False, **kwargs):
         _, _, terminated, _, infos = pool.step(action)
         for i, old in enumerate(olds):
             obs, old_reward, old_terminated, _, info = _old_step(
-                old, action[i], float32
+                old, action[i]
             )
             if not (k == 0 and first[i]):
                 errors = _step_errors(ID, infos, i, obs, info)
@@ -129,19 +115,15 @@ def test_record():
     assert ID in swm.envs.DISCRETE_WORLDS
 
 
-@pytest.mark.parametrize('float32', [False, True], ids=['old', 'float32'])
-def test_same_state_rollout_matches_the_old_env(float32):
+def test_same_state_rollout_matches_the_old_env():
     pool = SnvPool(ID, num_envs=N)
-    worst, contacts, terminations = _rollout(
-        pool, _expert(pool, 0), 200, 3, float32=float32
-    )
+    worst, contacts, terminations = _rollout(pool, _expert(pool, 0), 200, 3)
     print(
-        f'{ID} float32={float32} worst step error: {worst}, contact steps: '
-        f'{contacts}, terminations: {terminations}'
+        f'{ID} worst step error: {worst}, contact steps: {contacts}, '
+        f'terminations: {terminations}'
     )
     assert contacts > 0
-    bound = TOLERANCE['swm/PushT-v1'] if float32 else DISCRETE_TOLERANCE
-    assert max(worst.values()) < bound, worst
+    assert max(worst.values()) < TOLERANCE['swm/PushT-v1'], worst
     pool.close()
 
 
@@ -166,9 +148,7 @@ def test_pusht_settings_match_the_old_env(kwargs):
 
     else:
         actions = _expert(pool, 1)
-    worst, contacts, _ = _rollout(
-        pool, actions, 100, 7, float32=True, **kwargs
-    )
+    worst, contacts, _ = _rollout(pool, actions, 100, 7, **kwargs)
     print(f'{ID} {kwargs} worst step error: {worst}, contacts: {contacts}')
     # An absolute target is the dequantized offset, near the corner, so the
     # agent does not reach the block.
@@ -190,7 +170,7 @@ def test_frames_against_the_old_renderer():
         _, _, _, _, infos = pool.step(action)
         new = pool.env.render().numpy()
         for i, old in enumerate(olds):
-            old.step(action[i])
+            _old_step(old, action[i])
             errors.append(_mse(new[i], old.render()))
     mse = float(np.mean(errors))
     print(f'{ID} frame MSE at 224: {mse:.4f}')
@@ -373,7 +353,10 @@ def test_old_import_paths():
     from stable_worldmodel.envs.pusht import PushTDiscrete as Shim
 
     assert Shim is old.PushTDiscrete
-    env = Shim()
+    with pytest.warns(DeprecationWarning, match='PushTDiscrete'):
+        env = Shim(None, None, None, False, 96)
     assert isinstance(env, SnvEnv)
     assert env.action_space == gym.spaces.MultiDiscrete([16, 16])
+    env.reset(seed=0)
+    assert env.render().shape == (96, 96, 3)
     env.close()
