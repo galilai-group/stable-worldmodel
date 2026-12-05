@@ -128,6 +128,10 @@ def _rollout(env_id, pool, policy, steps, seed, absolute=False, **kwargs):
 
     Returns the largest error of each compared value, the number of steps
     with a block contact (PushT) and the number of terminations.
+
+    A PushT row with a contact at reset keeps the Pymunk solver cache of the
+    old env's own reset, which the sync does not write, so its first step
+    is not compared numerically.
     """
     sync = CASES[env_id][1]
     policy.set_env(pool)
@@ -135,7 +139,10 @@ def _rollout(env_id, pool, policy, steps, seed, absolute=False, **kwargs):
     olds = _olds(env_id, pool, infos, **kwargs)
     worst = {'reward': 0.0}
     contacts = terminations = 0
-    for _ in range(steps):
+    first = np.zeros(pool.num_envs, bool)
+    if env_id == 'swm/PushT-v1':
+        first = infos['n_contacts'][:, 0] > 0
+    for k in range(steps):
         for i, old in enumerate(olds):
             sync(old, pool, i)
         action = policy.get_action(infos)
@@ -145,11 +152,11 @@ def _rollout(env_id, pool, policy, steps, seed, absolute=False, **kwargs):
         _, _, terminated, _, infos = pool.step(action)
         for i, old in enumerate(olds):
             obs, old_reward, old_terminated, _, info = old.step(action[i])
-            for k, v in _step_errors(env_id, infos, i, obs, info).items():
-                worst[k] = max(worst.get(k, 0.0), float(v))
-            worst['reward'] = max(
-                worst['reward'], abs(infos['reward'][i, 0] - old_reward)
-            )
+            if not (k == 0 and first[i]):
+                errors = _step_errors(env_id, infos, i, obs, info)
+                errors['reward'] = abs(infos['reward'][i, 0] - old_reward)
+                for name, v in errors.items():
+                    worst[name] = max(worst.get(name, 0.0), float(v))
             assert bool(terminated[i]) == bool(old_terminated)
             assert bool(infos['terminated'][i, 0]) == bool(old_terminated)
             terminations += bool(old_terminated)
@@ -273,12 +280,14 @@ def test_pusht_state_option_per_env():
     state = np.array([100.0, 120.0, 300.0, 310.0, 0.5, 0.0, 0.0])
     _, infos = pool.reset(seed=0, options={'state': state})
     np.testing.assert_allclose(infos['state'][:, 0, :4], [state[:4]] * 2)
+    _, infos = pool.reset(seed=0, options={'state': state[:5] + 1})
+    np.testing.assert_allclose(infos['state'][:, 0, :5], [state[:5] + 1] * 2)
     other = state + [10, 10, -20, -20, 0.25, 0, 0]
     _, infos = pool.reset(
         seed=0,
         options=[
             {'state': state, 'goal_state': other},
-            {'state': other[:5], 'goal_state': state},
+            {'state': other, 'goal_state': state},
         ],
     )
     np.testing.assert_allclose(

@@ -611,24 +611,22 @@ def test_update_state_writes_the_env_and_snaps_on_request(snap):
     pool.close()
 
 
-# Seeded resets reseed the SWM generator.
+# Seeded resets reseed the SWM generator. The ids follow the seed as the
+# old ids followed the env's np_random. Leaves that stable-envs draws take
+# fresh entropy on an unseeded reset, as the old variation_space.seed(None).
 
 
 def test_unseeded_resets_follow_an_earlier_seed(dummy):
     def run():
         pool = SnvPool(dummy, num_envs=2)
-        names = {'variation': ['visual', 'agent.position']}
+        names = {'variation': ['visual']}
         pool.reset(seed=3, options=names)
         out = []
         for _ in range(2):
             _, infos = pool.reset(options=names)
             values = pool.variation_values()
             out.append(
-                (
-                    infos['id'][:, 0].copy(),
-                    values['visual.tint'].copy(),
-                    values['agent.position'].copy(),
-                )
+                (infos['id'][:, 0].copy(), values['visual.tint'].copy())
             )
         pool.close()
         return out
