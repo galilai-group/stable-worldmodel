@@ -1,9 +1,16 @@
 """Deprecated: ``gym.make('swm/CartpoleDMControl-v0')`` runs on stable-envs."""
 
-from ._deprecated import warn_module, wrapper
+from stable_worldmodel.envs.snv.env import deprecated_env, deprecated_module
 
-warn_module('cartpole')
+deprecated_module(
+    'stable_worldmodel.envs.dmcontrol.cartpole',
+    "make the env with gym.make('swm/CartpoleDMControl-v0')",
+)
 
-CartpoleDMControlWrapper = wrapper('cartpole')
+CartpoleDMControlWrapper = deprecated_env(
+    'swm/CartpoleDMControl-v0',
+    'CartpoleDMControlWrapper',
+    ('seed', 'environment_kwargs', 'render_mode'),
+)
 
 __all__ = ['CartpoleDMControlWrapper']
