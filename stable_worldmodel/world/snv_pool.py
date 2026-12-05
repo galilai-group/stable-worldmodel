@@ -6,11 +6,18 @@ steps every env, so there is no Gymnasium env per row. The pool records the
 info columns that ``MegaWrapper`` records for the Gymnasium ids. Policies
 read the state through :attr:`SnvPool.state`; ``pool.envs[i].unwrapped``
 still works for one release and reads ``pool.state[i]``.
+
+The pool holds the parts that every id shares: the device, seeds and rows,
+one ``source_info`` per State, one host transfer per reset or step, frames
+and ``render_time``, and the info buffers. The :class:`Adapter` of the id
+holds the rest (see :mod:`stable_worldmodel.envs.snv.core`).
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable
+import time
+import warnings
+from collections.abc import Callable, Mapping
 from typing import Any
 
 import gymnasium as gym
@@ -18,10 +25,14 @@ import numpy as np
 import torch
 from typing_extensions import deprecated
 
-from stable_worldmodel.envs.snv import RECORDS, Record
+from stable_worldmodel.envs.snv import RECORDS
+from stable_worldmodel.envs.snv.core import Adapter, Record
 from stable_worldmodel.wrapper.default import _resolve_resample
 
-_INTERPOLATION = {0: 'nearest', 2: 'bilinear', 3: 'bicubic'}
+# PIL resample constant -> torchvision mode. PIL's NEAREST picks the pixel
+# that torchvision's 'nearest-exact' picks.
+_INTERPOLATION = {0: 'nearest-exact', 2: 'bilinear', 3: 'bicubic'}
+_ID_TAG = 0x1D
 
 
 def _numpy(value, batch: int) -> np.ndarray:
@@ -33,35 +44,68 @@ def _numpy(value, batch: int) -> np.ndarray:
     return np.broadcast_to(value, (batch, *value.shape)).copy()
 
 
+def _to_host(values: Mapping[str, Any], batch: int) -> dict[str, Any]:
+    """NumPy copies of ``values``, with one transfer for device tensors.
+
+    Device tensors are packed as bytes into one buffer, moved once, and
+    unpacked. Strings stay NumPy object arrays.
+    """
+    device = {
+        k: v.detach()
+        for k, v in values.items()
+        if torch.is_tensor(v) and v.device.type != 'cpu'
+    }
+    out = {}
+    if device:
+        parts = [
+            v.contiguous().reshape(-1).view(torch.uint8)
+            for v in device.values()
+        ]
+        flat = torch.cat(parts).cpu().numpy()
+        start = 0
+        for (k, v), part in zip(device.items(), parts, strict=True):
+            n = part.numel()
+            dtype = torch.empty(0, dtype=v.dtype).numpy().dtype
+            out[k] = flat[start : start + n].view(dtype).reshape(v.shape)
+            start += n
+    for k, v in values.items():
+        if k not in out:
+            out[k] = _numpy(v, batch)
+    return out
+
+
 class StateRouter:
     """Read-only view of the state of every env at this step.
 
-    A name is read, in this order, from the State fields (a chain of names
-    reads the one field whose name ends with it, as ``stable_envs.Fields``
-    does), from the names of the id's record, and from the variation
-    leaves. ``state.agent.position`` is a ``(num_envs, ...)`` tensor and
+    A name is read, in this order, from the names of the id's adapter, from
+    the State fields (a chain of names reads the one field whose name ends
+    with it, as ``stable_envs.Fields`` does), from the variation leaves,
+    and as ``source_info.<key>`` from ``env.source_info``.
+    ``state.agent.position`` is a ``(num_envs, ...)`` tensor and
     ``state[i]`` is env ``i``, with NumPy values. ``state['a.b']`` reads
     the chain ``a.b``.
 
     Raises:
-        AttributeError: If a name is not a field, a record name, a variation
-            leaf, or a part of one of them.
-        ValueError: If a chain ends more than one State field and the record
-            does not name it.
+        AttributeError: If a name is not a field, an adapter name, a
+            variation leaf, or a part of one of them.
+        ValueError: If a chain ends more than one State field and the
+            adapter does not name it.
     """
 
-    __slots__ = ('_fields', '_names', '_variation', '_chain')
+    __slots__ = ('_fields', '_names', '_variation', '_source', '_chain')
 
     def __init__(
         self,
         fields,
-        names: dict,
-        variation: dict[str, torch.Tensor],
+        names: Mapping,
+        variation: Mapping[str, Any],
+        source: Callable[[], Any] | None = None,
         chain: tuple[str, ...] = (),
     ):
         object.__setattr__(self, '_fields', fields)
         object.__setattr__(self, '_names', names)
         object.__setattr__(self, '_variation', variation)
+        object.__setattr__(self, '_source', source)
         object.__setattr__(self, '_chain', chain)
 
     def __getattr__(self, name: str):
@@ -102,6 +146,11 @@ class StateRouter:
         import stable_envs as snv
 
         dotted = '.'.join(chain)
+        if dotted in self._names:
+            entry = self._names[dotted]
+            if isinstance(entry, str):
+                return self._root()[entry]
+            return entry(self._root()) if callable(entry) else entry
         ambiguous = None
         node = None
         try:
@@ -114,13 +163,18 @@ class StateRouter:
             pass
         except ValueError as error:
             ambiguous = error
-        if dotted in self._names:
-            entry = self._names[dotted]
-            if isinstance(entry, str):
-                return self._root()[entry]
-            return entry(self._root()) if callable(entry) else entry
         if dotted in self._variation:
-            return self._variation[dotted]
+            return torch.as_tensor(self._variation[dotted])
+        if chain[0] == 'source_info' and self._source is not None:
+            if len(chain) == 1:
+                return StateRouter(
+                    self._fields,
+                    self._names,
+                    self._variation,
+                    self._source,
+                    chain,
+                )
+            return self._source()['/'.join(chain[1:])]
         if ambiguous is not None:
             raise ambiguous
         prefix = dotted + '.'
@@ -128,14 +182,16 @@ class StateRouter:
             k.startswith(prefix) for k in (*self._names, *self._variation)
         ):
             return StateRouter(
-                self._fields, self._names, self._variation, chain
+                self._fields, self._names, self._variation, self._source, chain
             )
         raise KeyError(f'the state has no name {dotted!r}')
 
     def _root(self) -> StateRouter:
         if not self._chain:
             return self
-        return StateRouter(self._fields, self._names, self._variation)
+        return StateRouter(
+            self._fields, self._names, self._variation, self._source
+        )
 
 
 class _Row:
@@ -189,6 +245,7 @@ class _LegacyEnv:
         {
             'reset_options_from_dataset',
             'set_new_target',
+            'set_target_qpos',
             '_set_state',
             '_set_goal_state',
         }
@@ -216,6 +273,9 @@ class _LegacyEnv:
         return _LegacyVariation(self._pool, self._index, ())
 
     def __getattr__(self, name: str):
+        legacy = self._pool.adapter.legacy
+        if name in legacy:
+            return legacy[name](self._pool, self._index)
         if name in self._WRITES:
             raise NotImplementedError(
                 f'{name}: envs that run on stable-envs do not support '
@@ -243,18 +303,107 @@ class _LegacyVariation:
         return leaf[self._index]
 
 
+def _same(a, b) -> bool:
+    if isinstance(a, Mapping) or isinstance(b, Mapping):
+        return (
+            isinstance(a, Mapping)
+            and isinstance(b, Mapping)
+            and (a.keys() == b.keys() and all(_same(a[k], b[k]) for k in a))
+        )
+    if isinstance(a, list | tuple) and isinstance(b, list | tuple):
+        return len(a) == len(b) and all(
+            _same(x, y) for x, y in zip(a, b, strict=True)
+        )
+    try:
+        x, y = np.asarray(a), np.asarray(b)
+        return x.shape == y.shape and bool(np.array_equal(x, y))
+    except (TypeError, ValueError):
+        return a is b
+
+
+def _stack(values: list, rows: np.ndarray):
+    """One value, if every reset env has the same, else ``(num_envs, ...)``.
+
+    The envs that do not reset take the value of the first one that does.
+    """
+    picked = [values[i] for i in np.flatnonzero(rows)]
+    first = picked[0]
+    if all(_same(first, v) for v in picked[1:]):
+        return first
+    filled = [v if rows[i] else first for i, v in enumerate(values)]
+    try:
+        return np.stack([np.asarray(v) for v in filled])
+    except ValueError:
+        raise ValueError(
+            'per-env reset option values must have the same shape'
+        ) from None
+
+
+def stack_options(options, rows: np.ndarray) -> dict:
+    """One options dict from one dict, or a list of one dict per env.
+
+    A value that every reset env has the same stays one value; other values
+    become ``(num_envs, ...)`` arrays, also inside ``variation_values``.
+
+    Raises:
+        ValueError: If the list does not have one entry per env, or the
+            reset envs do not all give the same keys.
+        NotImplementedError: If the reset envs give different
+            ``variation`` lists.
+    """
+    if options is None:
+        return {}
+    if isinstance(options, Mapping):
+        return dict(options)
+    options = [dict(o or {}) for o in options]
+    if len(options) != len(rows):
+        raise ValueError(
+            f'expected {len(rows)} option dicts, got {len(options)}'
+        )
+    picked = [options[i] for i in np.flatnonzero(rows)]
+    if not picked:
+        return {}
+    keys = set().union(*picked)
+    if any(set(o) != keys for o in picked):
+        raise ValueError(
+            'every env that resets must give the same reset option keys'
+        )
+    out = {}
+    for key in keys:
+        values = [o.get(key, picked[0][key]) for o in options]
+        if key == 'variation':
+            if not all(_same(picked[0][key], o[key]) for o in picked):
+                raise NotImplementedError(
+                    'envs that run on stable-envs take one variation list '
+                    'for every env'
+                )
+            out[key] = picked[0][key]
+        elif key == 'variation_values':
+            leaves = set(picked[0][key])
+            if any(set(o[key]) != leaves for o in picked):
+                raise ValueError(
+                    'every env that resets must give the same '
+                    'variation_values leaves'
+                )
+            out[key] = {
+                leaf: _stack([v[leaf] for v in values], rows)
+                for leaf in leaves
+            }
+        else:
+            out[key] = _stack(values, rows)
+    return out
+
+
 class SnvPool:
     """``EnvPool`` interface over one ``stable_envs`` environment.
 
     ``reset`` and ``step`` return the info columns that ``MegaWrapper``
     gives for the Gymnasium ids, stacked as ``(num_envs, 1, ...)``.
 
-    By default stable-envs draws ``pixels`` and ``goal`` at the size that
-    the SWM env drew (``Record.render_size``), and the pool resizes the
-    whole batch once on the env device, as ``MegaWrapper`` resized each
-    frame with PIL. With ``native_render=True`` and a square
-    ``image_shape``, stable-envs draws the frames at ``image_shape`` and
-    there is no resize, unless the class draws one fixed size.
+    stable-envs draws ``pixels`` and ``goal`` at the size that the SWM env
+    drew (``Record.render_size``), and the pool resizes the whole batch
+    once on the env device, as ``MegaWrapper`` resized each frame with
+    PIL. A reset draws frames only for the envs that reset.
 
     Args:
         env_name: ``swm/*`` id with a record in
@@ -265,17 +414,19 @@ class SnvPool:
         max_episode_steps: Steps after which an env is truncated, or None.
         image_resample: ``'nearest'``, ``'bilinear'`` (default) or
             ``'bicubic'``, or the PIL constant of one of them. It applies
-            only when the frames are resized; frames drawn at
-            ``image_shape`` are not resampled.
-        native_render: Whether stable-envs draws the frames at a square
-            ``image_shape``. False (default) draws them at the SWM size and
-            resizes them.
+            only when the frames are resized.
         image_transform: Callable applied to ``pixels``. It gets the
             ``(n, 3, H, W)`` uint8 batch; if it fails on a batch, it gets
-            each frame as a PIL image, as in ``MegaWrapper``.
+            each frame as a PIL image, as in ``MegaWrapper``, with a
+            warning.
         goal_transform: Callable applied to ``goal``, as ``image_transform``.
-        **kwargs: SWM constructor arguments of the id, or stable-envs
-            constructor arguments.
+        device: Device of the stable-envs environment. ``'cpu'`` (default)
+            as the SWM envs; ``'cuda'`` is an opt-in.
+        **kwargs: SWM constructor arguments of the id.
+
+    Raises:
+        ValueError: If ``image_resample`` has no batched equivalent and the
+            frames are resized.
     """
 
     def __init__(
@@ -287,47 +438,70 @@ class SnvPool:
         image_resample: str | int | None = None,
         image_transform: Callable | None = None,
         goal_transform: Callable | None = None,
-        native_render: bool = False,
+        device: str = 'cpu',
+        _native_render: bool = False,
         **kwargs: Any,
     ):
         import stable_envs as snv
 
-        self.record: Record = RECORDS[env_name]
         self.spec = gym.spec(env_name)
-        kwargs, variation = self.record.make_kwargs(kwargs)
+        self._rng = np.random.default_rng()
+        self.adapter: Adapter = RECORDS[env_name].adapter(RECORDS[env_name])
+        config = self.adapter.configure(kwargs)
+        self.record: Record = config.record
+        self.adapter.record = config.record
+        self.cls = config.cls
+        self.env_name = self.record.env_name
+        self.frame_size = config.frame_size or self.record.render_size
+        self._wants_frames = config.frames
         if image_shape is not None:
             image_shape = tuple(int(n) for n in image_shape)
-            native = getattr(snv, self.record.cls).native_size
-            size = self.record.render_size
-            square = image_shape[0] == image_shape[1]
-            if native_render and square and native in (None, image_shape[0]):
-                size = image_shape[0]
-            kwargs.setdefault('size', size)
-        self.env = snv.make(self.record.cls, num_envs=num_envs, **kwargs)
-        if variation:
-            self.env.set_variation(variation)
+        native = getattr(snv, self.cls).native_size
+        size = self.record.render_size
+        if (
+            _native_render
+            and image_shape is not None
+            and image_shape[0] == image_shape[1]
+            and native in (None, image_shape[0])
+        ):
+            size = image_shape[0]
+        make = dict(config.kwargs)
+        make.setdefault('device', device)
+        if native in (None, size):
+            make.setdefault('size', size)
+        self.env = snv.make(self.cls, num_envs=num_envs, **make)
+        self.device = self.env.device
         self.image_shape = image_shape
         self.max_episode_steps = max_episode_steps
         self._resample = _resolve_resample(image_resample)
+        drawn = tuple(self.env.frame_spec.shape[:2])
+        if image_shape is not None and image_shape != drawn:
+            resample = 2 if self._resample is None else self._resample
+            if resample not in _INTERPOLATION:
+                raise ValueError(
+                    f'{env_name}: image_resample must be nearest, bilinear '
+                    'or bicubic when frames are resized; lanczos, box and '
+                    'hamming have no batched resize'
+                )
         self._transforms = {'pixels': image_transform, 'goal': goal_transform}
         self._batched = {'pixels': True, 'goal': True}
         self.seeds = np.zeros(num_envs, dtype=np.int64)
         self._steps = np.zeros(num_envs, dtype=np.int64)
         self._ids = np.zeros(num_envs, dtype=np.int64)
-        self._rng = np.random.default_rng()
         self._watch: list[str] = []
+        self._subset_variation = True
         self._state = None
-        self._variation: dict[str, torch.Tensor] = {}
-        self._variation_np: dict[str, np.ndarray] | None = None
+        self._source = None
+        self._snapshot: dict[str, np.ndarray] = {}
         self._columns: tuple[str, ...] = ()
         self._router: StateRouter | None = None
         self._infos: dict[str, Any] | None = None
-        spec = self.env.action_spec
-        low, high = (
-            np.broadcast_to(np.asarray(v, np.float32), spec.shape)
-            for v in (spec.low, spec.high)
-        )
-        self.single_action_space = gym.spaces.Box(low, high, dtype=np.float32)
+        self.adapter.bind(self)
+        install = self.adapter.variation.set_init_value(config.init_value)
+        if install:
+            self.env.set_variation(install)
+        self._names = self.adapter.names()
+        self.single_action_space = self._action_space()
         self.action_space = gym.vector.utils.batch_space(
             self.single_action_space, num_envs
         )
@@ -335,12 +509,27 @@ class SnvPool:
         self.observation_space = gym.vector.utils.batch_space(
             self.single_observation_space, num_envs
         )
-        self._leaves = {}
-        for path in self.env.variation_names:
-            node = self.env.variation_space
-            for part in path.split('.'):
-                node = node[part]
-            self._leaves[path] = (tuple(node.shape), np.dtype(node.dtype))
+
+    def _action_space(self) -> gym.Space:
+        spec = self.env.action_spec
+        if not spec.dtype.is_floating_point:
+            low = int(np.asarray(spec.low).reshape(-1)[0])
+            n = spec.discrete_n
+            if n is None:
+                n = int(np.asarray(spec.high).reshape(-1)[0]) - low + 1
+            if tuple(spec.shape) == (1,):
+                return gym.spaces.Discrete(int(n), start=low)
+            return gym.spaces.MultiDiscrete(
+                np.full(spec.shape, int(n)), start=np.full(spec.shape, low)
+            )
+        dtype = self.record.action_dtype
+        if dtype is None:
+            dtype = torch.empty(0, dtype=spec.dtype).numpy().dtype
+        low, high = (
+            np.broadcast_to(np.asarray(v, dtype), spec.shape)
+            for v in (spec.low, spec.high)
+        )
+        return gym.spaces.Box(low, high, dtype=dtype)
 
     @property
     def num_envs(self) -> int:
@@ -349,8 +538,8 @@ class SnvPool:
 
     @property
     def variation_space(self):
-        """Variation space of the stable-envs environment."""
-        return self.env.variation_space
+        """SWM variation space of the id (an SWM ``spaces.Dict``)."""
+        return self.adapter.variation.space
 
     @property
     def single_variation_space(self):
@@ -366,9 +555,18 @@ class SnvPool:
             import stable_envs as snv
 
             self._router = StateRouter(
-                snv.Fields(self._state), self.record.names, self._variation
+                snv.Fields(self._state),
+                self._names,
+                self._snapshot,
+                self.source_info,
             )
         return self._router
+
+    def source_info(self):
+        """``env.source_info`` of the current State, computed once."""
+        if self._source is None:
+            self._source = self.env.source_info(self._state)
+        return self._source
 
     @property
     @deprecated('env.envs is deprecated; read policy.state')
@@ -377,16 +575,13 @@ class SnvPool:
 
     @property
     def columns(self) -> tuple[str, ...]:
-        """Info columns read from the state at the last reset or step."""
+        """Info columns from the env at the last reset or step."""
         return self._columns
 
     def variation_values(self) -> dict[str, np.ndarray]:
-        """``{leaf: (num_envs, ...) array}`` of the variation of each env."""
-        if self._variation_np is None:
-            self._variation_np = {
-                k: v.cpu().numpy() for k, v in self._variation.items()
-            }
-        return self._variation_np
+        """``{leaf: (num_envs, ...) array}``: the variation of each env at
+        its last reset."""
+        return self._snapshot
 
     def reset(
         self,
@@ -402,52 +597,49 @@ class SnvPool:
         Args:
             seed: Base int (env ``i`` gets ``seed + i``), one seed or None
                 per env, or None.
-            options: Reset options of the stable-envs environment, the same
-                for every env.
+            options: Reset options, one dict for every env or one dict per
+                env. Per-env values are stacked into ``(num_envs, ...)``
+                arrays (see :func:`stack_options`).
             mask: If given, only the envs where ``mask[i]`` is true reset.
                 The others keep their state and info.
         """
-        if isinstance(options, list | tuple):
-            if any(o != options[0] for o in options):
-                raise NotImplementedError(
-                    f'{self.spec.id} on stable-envs takes the same reset '
-                    'options for every env'
-                )
-            options = options[0]
         rows = self._rows(mask)
         values, given = self._seeds(seed)
+        options = stack_options(options, rows)
+        watch = options.get('variation')
+        snv_options = self.adapter.reset_options(dict(options), rows)
+        snv_options, pending = self.adapter.variation.options(
+            snv_options, rows, values, given
+        )
         if mask is None and not isinstance(seed, list | tuple | np.ndarray):
             state = self.env.reset(
-                seed=None if seed is None else int(seed), options=options
+                seed=None if seed is None else int(seed),
+                options=snv_options or None,
             )
         else:
             picked = np.where(rows & given, values, None)
-            state = self.env.reset(seed=picked, options=options, rows=rows)
-        self.seeds[rows & given] = values[rows & given]
-        if options and 'variation' in options:
-            self._watch = self._watched(options['variation'])
+            state = self.env.reset(
+                seed=list(picked), options=snv_options or None, rows=rows
+            )
         self._set_state(state)
-        self._variation = self._read_variation()
-        self._variation_np = None
+        state = self.adapter.after_reset(state, options, rows)
+        self._set_state(state)
+        self.adapter.variation.commit(pending)
+        self.seeds[rows & given] = values[rows & given]
+        if watch is not None:
+            self._watch = self.adapter.variation.expand(watch)
         idx = np.flatnonzero(rows)
+        self._snap(idx)
         self._steps[idx] = 0
-        self._ids[idx] = self._rng.integers(
-            0, np.iinfo(np.int64).max, len(idx)
-        )
-        images = {}
-        if self.image_shape is not None:
-            images['pixels'] = self._frames('pixels', self.env.render()[idx])
-        if self.record.goal:
-            goal = self.env.goal_render_state(self._state)
-            pick = torch.zeros(self.num_envs, dtype=torch.bool)
-            pick[idx] = True
-            images['goal'] = self._frames('goal', self.env.render(goal[pick]))
+        self._ids[idx] = self._new_ids(idx, values, given)
         b = self.num_envs
-        self._write(
+        cols, images = self._gather(idx, None)
+        self._store(
             idx,
+            cols,
             images,
             full=mask is None,
-            action=np.full(self.action_space.shape, np.nan, np.float32),
+            action=self._no_action(),
             reward=np.full(b, np.nan),
             terminated=np.zeros(b, bool),
             truncated=np.zeros(b, bool),
@@ -466,56 +658,77 @@ class SnvPool:
                 and no termination or truncation.
         """
         rows = self._rows(mask)
-        actions = np.asarray(actions, dtype=np.float32)
-        held = np.where(
-            rows.reshape(-1, *([1] * (actions.ndim - 1))), actions, 0
-        )
-        tensor = torch.as_tensor(
-            held, dtype=self.env.action_spec.dtype, device=self.env.device
-        )
+        b = self.num_envs
+        space = self.single_action_space
+        shape = space.shape
+        actions = np.asarray(actions, dtype=space.dtype).reshape(b, *shape)
+        held = np.where(rows.reshape(-1, *([1] * len(shape))), actions, 0)
+        held = held.astype(space.dtype)
+        env_actions = held.reshape(b, -1) if shape == () else held
         out = self.env.step(
-            tensor,
+            torch.as_tensor(
+                env_actions,
+                dtype=self.env.action_spec.dtype,
+                device=self.env.device,
+            ),
             rows=None if mask is None else rows,
             states=None,
-            frames=slice(-1, None) if self.image_shape else None,
+            frames=None,
         )
         self._set_state(out['state'])
-        b = self.num_envs
         keys = out.keys()
-        reward = (
-            _numpy(out['reward'], b).astype(np.float32)
-            if 'reward' in keys
-            else np.zeros(b, np.float32)
+        idx = np.flatnonzero(rows)
+        flags = ('reward', 'terminated', 'truncated')
+        cols, images = self._gather(
+            idx, out, {k: out[k] for k in flags if k in keys}
         )
-        terminated = (
-            _numpy(out['terminated'], b).astype(bool)
-            if 'terminated' in keys
-            else np.zeros(b, bool)
-        )
-        truncated = (
-            _numpy(out['truncated'], b).astype(bool)
-            if 'truncated' in keys
-            else np.zeros(b, bool)
-        )
+        reward = cols.pop('reward', np.zeros(b)).astype(np.float64)
+        terminated = cols.pop('terminated', np.zeros(b, bool)).astype(bool)
+        truncated = cols.pop('truncated', np.zeros(b, bool)).astype(bool)
         self._steps[rows] += 1
         if self.max_episode_steps is not None:
             truncated |= self._steps >= self.max_episode_steps
         reward[~rows] = 0
         terminated[~rows] = False
         truncated[~rows] = False
-        idx = np.flatnonzero(rows)
-        images = {}
-        if self.image_shape is not None:
-            images['pixels'] = self._frames('pixels', out['frames'][idx, 0])
-        self._write(
+        self._store(
             idx,
+            cols,
             images,
             action=held,
             reward=reward,
             terminated=terminated,
             truncated=truncated,
         )
-        return None, reward, terminated, truncated, self._infos
+        return (
+            None,
+            reward.astype(np.float32),
+            terminated,
+            truncated,
+            self._infos,
+        )
+
+    def update_state(self, state, rows=None) -> dict[str, np.ndarray]:
+        """Take a State that changed between steps and update the info.
+
+        For a change that an adapter makes outside reset and step, such as
+        a new target mid-episode. The env columns, frames and ``goal`` of
+        ``rows`` are drawn again; the other columns keep their values.
+
+        Args:
+            state: The new State of every env.
+            rows: ``(num_envs,)`` bool mask of the changed envs, or None
+                for every env.
+
+        Returns:
+            ``{column: (num_envs, ...) array}`` of the env columns.
+        """
+        self._set_state(state)
+        idx = np.flatnonzero(self._rows(rows))
+        cols, images = self._gather(idx, None)
+        env_cols = {k: cols[k] for k in self._columns}
+        self._store(idx, cols, images)
+        return env_cols
 
     def get_episode_data(self, index: int) -> dict | None:
         """Episode data of env ``index``; these envs have none."""
@@ -524,6 +737,16 @@ class SnvPool:
     def close(self):
         """Release the stable-envs environment."""
         self.env.close()
+
+    def _no_action(self) -> np.ndarray:
+        """The ``action`` column after a reset, as ``MegaWrapper`` gives it.
+
+        A NaN cast to int64 is the int64 minimum.
+        """
+        dtype = self.single_action_space.dtype
+        if np.dtype(dtype).kind in 'iu':
+            return np.full(self.action_space.shape, np.iinfo(np.int64).min)
+        return np.full(self.action_space.shape, np.nan, dtype)
 
     def _rows(self, mask) -> np.ndarray:
         if mask is None:
@@ -544,45 +767,97 @@ class SnvPool:
         given = np.not_equal(seeds, None)
         return np.where(given, seeds, 0).astype(np.int64), given
 
-    def _watched(self, names) -> list[str]:
-        """Info names of the ``variation`` reset option.
-
-        ``'all'`` and a group such as ``'door'`` name their leaves.
-        """
-        leaves = list(self.env.variation_names)
-        out = []
-        for name in names:
-            if name == 'all':
-                out += leaves
-            elif name in leaves:
-                out.append(name)
-            else:
-                group = [k for k in leaves if k.startswith(name + '.')]
-                out += group or [name]
-        return list(dict.fromkeys(out))
+    def _new_ids(self, idx, seeds, given) -> np.ndarray:
+        """Episode ids of the rows ``idx``; a seeded row's id follows from
+        its seed."""
+        top = np.iinfo(np.int64).max
+        out = np.empty(len(idx), np.int64)
+        for j, i in enumerate(idx):
+            rng = (
+                np.random.default_rng((int(seeds[i]), _ID_TAG))
+                if given[i]
+                else self._rng
+            )
+            out[j] = rng.integers(0, top)
+        return out
 
     def _set_state(self, state):
         self._state = state
         self._router = None
+        self._source = None
+        self.__dict__.pop('_frame_cache', None)
 
-    def _read_variation(self) -> dict[str, torch.Tensor]:
-        values = self.env.get_variation().detach().clone()
-        out = {}
-        for path, offset, width in self.env.variation_space.flat_layout():
-            shape, dtype = self._leaves[path]
-            leaf = values[:, offset : offset + width]
-            torch_dtype = torch.from_numpy(np.empty(0, dtype)).dtype
-            out[path] = leaf.reshape(-1, *shape).to(torch_dtype)
-        return out
+    def _snap(self, idx):
+        """Keep the variation of the reset rows: it holds for the episode."""
+        variation = self.adapter.variation
+        values = _to_host(
+            variation.read(self.state, self.env.get_variation()),
+            self.num_envs,
+        )
+        for name, value in values.items():
+            space = variation.leaf_space(name)
+            dtype = np.int64 if hasattr(space, 'n') else space.dtype
+            value = value.astype(dtype).reshape(
+                self.num_envs, *(() if hasattr(space, 'n') else space.shape)
+            )
+            if name not in self._snapshot:
+                self._snapshot[name] = value.copy()
+            else:
+                self._snapshot[name][idx] = value[idx]
+        self._router = None
+
+    def _render(self, idx, goal=False) -> torch.Tensor:
+        """``(n, H, W, 3)`` frames of the rows ``idx`` at the drawn size.
+
+        A State of some rows draws with the variation of those rows.
+        """
+        if len(idx) == self.num_envs and not goal:
+            return self.env.render()
+        pick = torch.as_tensor(idx, dtype=torch.long)
+        state = self._state[pick.to(self._state.device)]
+        if goal:
+            state = self.env.goal_render_state(state)
+        variation = self.env.get_variation()
+        rows = variation[pick.to(variation.device)]
+        if self._subset_variation:
+            try:
+                return self.env.render(state, variation=rows)
+            except (TypeError, ValueError, NotImplementedError):
+                self._subset_variation = False
+        return self.env.render(state)
+
+    def frames(self, idx) -> torch.Tensor:
+        """Frames of the rows ``idx`` at this reset or step, drawn once."""
+        return self._drawn(idx)[0]
+
+    def _drawn(self, idx) -> tuple[torch.Tensor, float]:
+        """``(frames, seconds)`` of the rows ``idx`` at this State."""
+        key = tuple(int(i) for i in idx)
+        cache = self.__dict__.get('_frame_cache')
+        if cache is None or cache[0] != key:
+            start = time.perf_counter()
+            frames = self._render(idx)
+            cache = (key, frames, time.perf_counter() - start)
+            self._frame_cache = cache
+        return cache[1], cache[2]
+
+    def _images(self, idx, reset: bool) -> tuple[dict, float | None]:
+        images, elapsed = {}, None
+        if self.image_shape is not None:
+            frames, elapsed = self._drawn(idx)
+            images['pixels'] = self._frames('pixels', frames)
+        if reset and self.record.goal:
+            images['goal'] = self._frames('goal', self._render(idx, goal=True))
+        return images, elapsed
 
     def _frames(self, key: str, frames: torch.Tensor):
-        """Info values of ``(n, H, W, 3)`` uint8 frames for ``key``."""
+        """``pixels`` or ``goal`` values of ``(n, H, W, 3)`` uint8 frames."""
         shape = self.image_shape
         if shape is not None and tuple(frames.shape[1:3]) != shape:
             frames = self._resize(frames)
         transform = self._transforms[key]
         if transform is None:
-            return frames.cpu().numpy()
+            return frames
         return self._transform(key, transform, frames)
 
     def _resize(self, frames: torch.Tensor) -> torch.Tensor:
@@ -590,11 +865,6 @@ class SnvPool:
         from torchvision.transforms.v2.functional import resize
 
         resample = 2 if self._resample is None else self._resample
-        if resample not in _INTERPOLATION:
-            raise ValueError(
-                f'{self.spec.id}: image_resample must be nearest, bilinear '
-                'or bicubic when frames are resized'
-            )
         mode = InterpolationMode(_INTERPOLATION[resample])
         chw = frames.permute(0, 3, 1, 2)
         chw = resize(chw, list(self.image_shape), mode, antialias=True)
@@ -610,55 +880,64 @@ class SnvPool:
             if torch.is_tensor(out) and out.shape[:1] == batch.shape[:1]:
                 return out.cpu()
             self._batched[key] = False
+            warnings.warn(
+                f'{self.spec.id}: the {key} transform does not take a '
+                'batch, so it runs on each frame as a PIL image',
+                stacklevel=3,
+            )
         from PIL import Image
 
         return torch.stack(
             [
-                torch.as_tensor(np.asarray(transform(Image.fromarray(f))))
+                torch.as_tensor(np.array(transform(Image.fromarray(f))))
                 for f in frames.cpu().numpy()
             ]
         )
 
-    def _state_columns(self) -> dict[str, np.ndarray]:
-        b = self.num_envs
-        state = self.state
-        record = self.record
-        cols = {
-            k: _numpy(state[k], b) for k in (*record.observation, *record.info)
-        }
-        if record.source_info:
-            info = self.env.source_info(self._state)
-            for k in info.keys():
-                cols[k] = _numpy(info[k], b)
-        self._columns = tuple(cols)
-        if self._watch:
-            values = self.variation_values()
-            for key in self._watch:
-                value = values[key] if key in values else state[key]
-                cols[f'variation.{key}'] = _numpy(value, b)
-        return cols
+    def _gather(self, idx, out, extra=None) -> tuple[dict, dict]:
+        """Info columns and frames of this reset or step, on the host.
 
-    def _write(self, idx, images, full=False, **values):
+        Every device value, ``extra`` included, moves in one transfer.
+        """
         b = self.num_envs
-        cols = self._state_columns()
+        cols = self.adapter.columns(self.state, out, self.source_info, idx)
+        self._columns = tuple(cols)
+        if self._wants_frames and self.image_shape is None:
+            self._drawn(idx)
+        images, elapsed = self._images(idx, reset=out is None)
+        for key in self._watch:
+            cols[f'variation.{key}'] = self._snapshot[key]
+        cols.update(extra or {})
+        raw = {k: v for k, v in images.items() if not self._transforms[k]}
+        moved = _to_host(
+            {**cols, **{f'image:{k}': v for k, v in raw.items()}}, b
+        )
+        for k in raw:
+            images[k] = moved.pop(f'image:{k}')
+        if elapsed is not None:
+            seconds = np.zeros(b)
+            if self._infos is not None and 'render_time' in self._infos:
+                seconds = self._infos['render_time'][:, 0].copy()
+            seconds[idx] = elapsed / max(len(idx), 1)
+            moved['render_time'] = seconds
+        return moved, images
+
+    def _store(self, idx, cols, images, full=False, **values):
+        """Write the columns of the rows ``idx`` into the info buffers."""
         cols.update(values)
         cols['step_idx'] = self._steps.copy()
         cols['id'] = self._ids.copy()
         if full or self._infos is None:
-            infos: dict[str, Any] = {
-                k: np.empty((b, 1, *v.shape[1:]), v.dtype)
-                for k, v in cols.items()
-            }
-            for k, v in images.items():
-                if torch.is_tensor(v):
-                    infos[k] = torch.empty((b, 1, *v.shape[1:]), dtype=v.dtype)
-                else:
-                    infos[k] = np.empty((b, 1, *v.shape[1:]), v.dtype)
-            infos['env_name'] = [[self.record.env_name] for _ in range(b)]
-            self._infos = infos
+            self._infos = self._allocate(cols, images)
         for k, v in cols.items():
-            if k in self._infos:
-                self._infos[k][idx, 0] = v[idx]
+            if k not in self._infos:
+                continue
+            buf = self._infos[k]
+            if isinstance(buf, list):
+                for i in idx:
+                    buf[i][0] = v[i]
+            else:
+                buf[idx, 0] = v[idx]
         rows = torch.as_tensor(idx)
         for k, v in images.items():
             if k not in self._infos:
@@ -667,3 +946,23 @@ class SnvPool:
                 self._infos[k][rows, 0] = torch.as_tensor(v)
             else:
                 self._infos[k][idx, 0] = v
+
+    def _allocate(self, cols, images) -> dict[str, Any]:
+        b = self.num_envs
+        infos: dict[str, Any] = {}
+        for k, v in cols.items():
+            if v.dtype == object or v.dtype.kind in 'US':
+                infos[k] = [[None] for _ in range(b)]
+            else:
+                infos[k] = np.empty((b, 1, *v.shape[1:]), v.dtype)
+        for k, v in images.items():
+            if torch.is_tensor(v):
+                infos[k] = torch.empty((b, 1, *v.shape[1:]), dtype=v.dtype)
+            else:
+                infos[k] = np.empty((b, 1, *v.shape[1:]), v.dtype)
+        if self.env_name is not None:
+            infos['env_name'] = [[self.env_name] for _ in range(b)]
+        return infos
+
+
+__all__ = ['SnvPool', 'StateRouter', 'stack_options']
