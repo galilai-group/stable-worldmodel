@@ -20,7 +20,7 @@ world = swm.World('swm/CheetahDMControl-v0', num_envs=4)
 world = swm.World('swm/CheetahDMControl-v0', num_envs=4, task='run-backward')
 ```
 
-These environments run on [stable-envs](https://github.com/galilai-group/stable-envs), which keeps dm_control's physics, rewards, observations and resets and steps all the envs of a `World` as one batch. Install it with the `env` extra. Physics runs on the CPU by default; pass `device='cuda'` to keep the state and the frames on the GPU. Frames are drawn at 224x224 and resized to `image_shape`.
+These environments run on [stable-envs](https://github.com/galilai-group/stable-envs), which keeps dm_control's physics, rewards, observations and resets and steps all the envs of a `World` as one batch. Install them with the `dmc` extra (`pip install 'stable-worldmodel[dmc]'`). This extra uses MuJoCo 3.17 and does not install together with the `env` and `fetch` extras. Physics runs on the CPU by default; pass `device='cuda'` to keep the state and the frames on the GPU. Frames are drawn at 224x224 and resized to `image_shape`.
 
 The info dict has the flat `observation`, `qpos`, `qvel`, `score` (the summed reward divided by 1000), `success` (NaN for tasks without a success condition) and the task values that some environments add, for example `speed` and `torso_height` for Cheetah. Policies can read the same values for all envs at once from `policy.state` (for example `policy.state.observation`).
 
@@ -30,7 +30,7 @@ These reset options apply to all envs:
 |--------|-------------|
 | `variation` | Variation leaves or groups to sample, or `['all']` |
 | `variation_values` | Values of variation leaves |
-| `state` | `qpos` and `qvel`, concatenated, to start the episode from |
+| `state` | `qpos` and `qvel`, concatenated, to start the episode from: one row for every env or one row per env |
 | `target_qpos` | Reacher `qpos_match` task: target joint angles, `(2,)` or `(num_envs, 2)`. A reset without it keeps the target of each env |
 
 The `environment_kwargs` argument is accepted and has no effect.

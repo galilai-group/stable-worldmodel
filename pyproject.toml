@@ -26,7 +26,7 @@ dependencies = [
   "rich",
   "hydra-core",
   "typing-extensions>=4.5",
-  "stable-envs @ git+https://github.com/galilai-group/stable-envs@73fd268bd96e0bd4bac30fd9d5da24306473a6db",
+  "stable-envs @ git+https://github.com/galilai-group/stable-envs@7d29204eba675c4816726b1152dc7ed1fcbfd7df",
 ]
 
 [project.scripts]
@@ -52,7 +52,7 @@ data = [
 ]
 
 env = [
-    "stable-envs[pusht,navigation,classic] @ git+https://github.com/galilai-group/stable-envs@73fd268bd96e0bd4bac30fd9d5da24306473a6db",
+    "stable-envs[pusht,navigation] @ git+https://github.com/galilai-group/stable-envs@7d29204eba675c4816726b1152dc7ed1fcbfd7df",
     "pygame",
     "pymunk",
     "shapely",
@@ -68,11 +68,19 @@ env = [
     "ale-py",
 ]
 
-# The DM Control ids. They need MuJoCo 3.17, and the env extra needs
-# MuJoCo < 3.12 for gymnasium-robotics, so the two do not install together.
+# Provisional install split, pending the owner. Each stable-envs family
+# extra that pins a MuJoCo line is an extra of its own: fetch takes MuJoCo
+# 3.11 (as env does, for gymnasium-robotics), dmc and ogbench take 3.17.
+# The two lines do not install together; see [tool.uv] conflicts.
+fetch = [
+    "stable-envs[robotics] @ git+https://github.com/galilai-group/stable-envs@7d29204eba675c4816726b1152dc7ed1fcbfd7df",
+]
 dmc = [
-    "stable-envs[dmcontrol] @ git+https://github.com/galilai-group/stable-envs@73fd268bd96e0bd4bac30fd9d5da24306473a6db",
+    "stable-envs[dmcontrol] @ git+https://github.com/galilai-group/stable-envs@7d29204eba675c4816726b1152dc7ed1fcbfd7df",
     "stable_baselines3>=2.0.0",
+]
+ogbench = [
+    "stable-envs[ogbench,ogbench-manipulation] @ git+https://github.com/galilai-group/stable-envs@7d29204eba675c4816726b1152dc7ed1fcbfd7df",
 ]
 
 format = [
@@ -114,8 +122,12 @@ build-backend = "uv_build"
 
 [tool.uv]
 conflicts = [
-    [{ extra = "dmc" }, { extra = "env" }],
-    [{ extra = "dmc" }, { extra = "all" }],
+    [{ extra = "env" }, { extra = "dmc" }],
+    [{ extra = "env" }, { extra = "ogbench" }],
+    [{ extra = "fetch" }, { extra = "dmc" }],
+    [{ extra = "fetch" }, { extra = "ogbench" }],
+    [{ extra = "all" }, { extra = "dmc" }],
+    [{ extra = "all" }, { extra = "ogbench" }],
 ]
 
 [tool.uv.build-backend]
