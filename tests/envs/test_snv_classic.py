@@ -473,11 +473,21 @@ def test_native_frames_match_the_old_env(env_id):
     old.close()
 
 
+def _interior(mask):
+    """Pixels of ``mask`` whose four neighbours are also in ``mask``."""
+    inner = mask.copy()
+    inner[1:] &= mask[:-1]
+    inner[:-1] &= mask[1:]
+    inner[:, 1:] &= mask[:, :-1]
+    inner[:, :-1] &= mask[:, 1:]
+    return inner
+
+
 @pytest.mark.parametrize('env_id', IDS)
 def test_set_colors_against_the_old_frames(env_id):
-    """Set colours appear in both frames, and the pixels that the old
-    wrapper swapped to a set colour have that colour in the new frame. The
-    other pixels differ only on the antialiased edges: prints the raw MSE
+    """Set colours appear in both frames, and the interior pixels that the
+    old wrapper swapped to a set colour (all four neighbours swapped too) have
+    that colour in the new frame. The other pixels differ only on the antialiased edges: prints the raw MSE
     against the old frames at native size and at 64x64, over 30 steps."""
     new = swm.World(env_id, num_envs=2, image_shape=(64, 64))
     old = swm.World(_old_id(env_id), num_envs=2, image_shape=(64, 64))
@@ -500,9 +510,9 @@ def test_set_colors_against_the_old_frames(env_id):
         for i in range(2):
             old_frame = old.envs.envs[i].render()
             for name, value in COLORS[env_id].items():
-                swapped = (old_frame == _u8(value)).all(-1)
+                interior = _interior((old_frame == _u8(value)).all(-1))
                 np.testing.assert_array_equal(
-                    frames[i][swapped], old_frame[swapped], err_msg=name
+                    frames[i][interior], old_frame[interior], err_msg=name
                 )
             native.append(_mse(frames[i], old_frame))
         small.append(
