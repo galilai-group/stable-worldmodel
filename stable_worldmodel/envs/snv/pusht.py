@@ -8,9 +8,22 @@ import gymnasium as gym
 import numpy as np
 import torch
 
-from stable_worldmodel.envs.snv.core import Adapter, Config, Record
+from stable_worldmodel.envs.snv.core import (
+    Adapter,
+    Config,
+    Native,
+    Record,
+    VariationMap,
+)
 
 _WS = 512
+DEFAULT_VARIATIONS = (
+    'agent.start_position',
+    'block.start_position',
+    'block.angle',
+)
+"""Leaves that a PushT reset without the ``variation`` option draws, as in
+the SWM env and stable-envs."""
 
 
 def _proprio(vector):
@@ -41,6 +54,10 @@ class PushTAdapter(Adapter):
     """
 
     source_columns = True
+    dataset_callables = frozenset({'_set_state', '_set_goal_state'})
+
+    def make_variation(self) -> VariationMap:
+        return Native(default=DEFAULT_VARIATIONS)
 
     def configure(self, kwargs) -> Config:
         kwargs = dict(kwargs)
@@ -53,7 +70,7 @@ class PushTAdapter(Adapter):
         record = replace(config.record, render_size=int(resolution))
         return replace(config, record=record)
 
-    def reset_options(self, options, rows):
+    def reset_options(self, options, rows, state):
         options = dict(options)
         if 'state' in options:
             options['state'] = _seven(options['state'])
@@ -61,7 +78,7 @@ class PushTAdapter(Adapter):
             options['goal_state'] = np.asarray(options['goal_state'], float)
         return options
 
-    def dataset_options(self, init_row, goal_row):
+    def dataset_options(self, init_row, goal_row, callables=None):
         return {
             'state': _seven(init_row['state']),
             'goal_state': np.asarray(goal_row['goal_state'], np.float64),
@@ -104,4 +121,4 @@ PUSHT = Record(
 
 RECORDS = {'swm/PushT-v1': PUSHT}
 
-__all__ = ['PUSHT', 'PushTAdapter', 'RECORDS']
+__all__ = ['DEFAULT_VARIATIONS', 'PUSHT', 'PushTAdapter', 'RECORDS']

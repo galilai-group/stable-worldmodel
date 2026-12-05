@@ -10,15 +10,17 @@ import numpy as np
 import pytest
 from PIL import Image
 
-from stable_worldmodel.envs.pusht.env import PushT as OldPushT
-from stable_worldmodel.envs.two_room.env import TwoRoomEnv as OldTwoRoom
 from stable_worldmodel.policy import PushTWeakPolicy, TwoRoomExpert
 from stable_worldmodel.world import SnvPool
 
+from .legacy.pusht import PushT as OldPushT
+from .legacy.two_room import TwoRoomEnv as OldTwoRoom
+
 N = 4
 STEPS = 200
-FRAME_STEPS = 12
-# Raw MSE (uint8 scale) of the frames at 224, same states.
+FRAME_STEPS = 50
+# Raw MSE (uint8 scale) of the frames at 224, same states. PushT differs
+# at the edge pixels of the block and goal polygons.
 FRAME_MSE = {'swm/PushT-v1': 3.0, 'swm/TwoRoom-v1': 0.01}
 # Largest error of one step from the same state. stable-envs ports the
 # Pymunk contact solver, which differs from Pymunk numerically at contacts.
@@ -221,25 +223,34 @@ def test_pusht_absolute_action_space():
 
 @pytest.mark.parametrize('env_id', sorted(CASES))
 def test_frames_against_the_old_renderer(env_id):
+    """Frames of the same states: the old env takes the state of each new
+    env before each step (its bodies, not a reset, which would step the
+    Pymunk space once), both envs step, and the frames are compared."""
     _, sync, policy_cls = CASES[env_id]
-    pool = SnvPool(env_id, num_envs=N)
+    pool = SnvPool(env_id, num_envs=N, image_shape=(64, 64))
     policy = policy_cls(seed=1)
     policy.set_env(pool)
     _, infos = pool.reset(seed=5)
     olds = _olds(env_id, pool, infos)
-    errors = []
+    errors = {224: [], 64: []}
     for _ in range(FRAME_STEPS):
         for i, old in enumerate(olds):
             sync(old, pool, i)
         action = policy.get_action(infos)
         _, _, _, _, infos = pool.step(action)
-        new = pool.env.render().numpy()
+        new = pool.frames(np.arange(N)).numpy()
         for i, old in enumerate(olds):
             old.step(action[i])
-            errors.append(_mse(new[i], old.render()))
-    mse = float(np.mean(errors))
-    print(f'{env_id} frame MSE at 224: {mse:.4f}')
-    assert mse < FRAME_MSE[env_id]
+            frame = old.render()
+            errors[224].append(_mse(new[i], frame))
+            small = Image.fromarray(frame).resize((64, 64), Image.BILINEAR)
+            errors[64].append(_mse(infos['pixels'][i, 0], np.asarray(small)))
+    mse = {size: float(np.mean(v)) for size, v in errors.items()}
+    print(
+        f'{env_id} same-state frame MSE over {len(errors[224])} frames: '
+        f'224x224 {mse[224]:.4f}, 64x64 {mse[64]:.4f}'
+    )
+    assert mse[224] < FRAME_MSE[env_id]
     pool.close()
 
 
@@ -415,3 +426,59 @@ def test_old_import_paths():
     assert {'swm/PushT-v1', 'swm/TwoRoom-v1'} <= set(RECORDS)
     assert isinstance(RECORDS['swm/PushT-v1'], Record)
     assert Pool is SnvPool and SnvEnv and StateRouter
+
+
+def test_two_room_reset_columns_equal_the_stable_envs_outputs():
+    """The reset row of the observation and of ``distance_to_target``
+    copies the stable-envs task outputs, which stable-envs gives for a
+    State only in a step; this checks the copy against them."""
+    pool = SnvPool('swm/TwoRoom-v1', num_envs=8)
+    for seed in range(4):
+        _, infos = pool.reset(seed=seed, options={'variation': ['all']})
+        out = pool.env._outputs(pool.env.get_state())
+        np.testing.assert_array_equal(
+            infos['observation'][:, 0], out['observation'].numpy()
+        )
+        np.testing.assert_array_equal(
+            infos['distance_to_target'][:, 0],
+            out['info', 'distance_to_target'].numpy(),
+        )
+    pool.close()
+
+
+def test_old_classes_make_the_stable_envs_env():
+    import importlib
+    import warnings
+
+    from stable_worldmodel.envs.snv import SnvEnv
+
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore', DeprecationWarning)
+        from stable_worldmodel.envs.pusht import env as pusht_env
+        from stable_worldmodel.envs.two_room import env as two_room_env
+        from stable_worldmodel.envs.two_room import legacy_env
+    for module in (pusht_env, two_room_env, legacy_env):
+        with pytest.warns(DeprecationWarning, match='deprecated'):
+            importlib.reload(module)
+    with pytest.warns(DeprecationWarning, match='PushT'):
+        env = pusht_env.PushT(None, 0, False, 96)
+    assert isinstance(env, SnvEnv)
+    env.reset(seed=0)
+    assert env.render().shape == (96, 96, 3)
+    env.close()
+    with pytest.warns(DeprecationWarning, match='TwoRoomEnv'):
+        env = two_room_env.TwoRoomEnv('rgb_array', True)
+    env.reset(seed=0)
+    assert int(env.variation_space['rendering']['render_target'].value) == 1
+    env.close()
+    with pytest.warns(DeprecationWarning, match='TwoRoomEnv'):
+        env = legacy_env.TwoRoomEnv(64)
+    env.reset(seed=0)
+    assert env.render().shape == (64, 64, 3)
+    env.close()
+    from stable_worldmodel.envs import pusht, two_room
+
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore', DeprecationWarning)
+        assert pusht.PushT is pusht_env.PushT
+        assert two_room.TwoRoomEnv is two_room_env.TwoRoomEnv
