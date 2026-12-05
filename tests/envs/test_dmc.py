@@ -409,6 +409,21 @@ def test_tasks_match_the_old_env(env_id, task):
     old[0].close()
 
 
+def _reset_context(env):
+    """The old env, with a ``set_state`` that starts from a zero warm start,
+    as dm_control's ``physics.reset_context()`` does. The old ``set_state``
+    kept the warm start of the reset, which the stabilising steps of some
+    tasks (such as Cheetah) leave nonzero."""
+    set_state = env.set_state
+
+    def start(qpos, qvel):
+        env.env.physics.data.qacc_warmstart[:] = 0
+        set_state(qpos, qvel)
+
+    env.set_state = start
+    return env
+
+
 @pytest.mark.parametrize('env_id', SHORT + ['swm/QuadrupedDMControl-v0'])
 def test_state_option_matches_the_old_env(env_id):
     old = _old(env_id)
@@ -420,7 +435,12 @@ def test_state_option_matches_the_old_env(env_id):
     pool = SnvPool(env_id, num_envs=2)
     actions = _actions(pool.action_space, 50, seed=5)
     new = _pool_rollout(pool, actions, seed=6, options=options)
-    ref = _old_rollout([old, _old(env_id)], actions, 6, options)
+    ref = _old_rollout(
+        [_reset_context(old), _reset_context(_old(env_id))],
+        actions,
+        6,
+        options,
+    )
     if env_id == 'swm/QuadrupedDMControl-v0':
         # The accelerometer and force-torque sensors of the reset
         # observation; see the description of the PR.
