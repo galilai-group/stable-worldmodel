@@ -673,10 +673,8 @@ def _mse(a, b):
 def test_frames_against_the_old_renderer(env_id, colors):
     """Raw MSE of the frames of one old env per seed, at 480, 224 and 64.
 
-    The old frames draw the mocap marker at the source's mocap target, and
-    stable-envs at the gripper pose of the State; with the old marker moved
-    there, the native frames agree. The render of each old PickAndPlace step
-    changes its next step, so those states drift apart.
+    The render of each old PickAndPlace step changes its next step, so
+    those states drift apart.
     """
     n = 2
     options = {'variation': []}
@@ -692,7 +690,7 @@ def test_frames_against_the_old_renderer(env_id, colors):
     ]
     for i, old in enumerate(olds):
         old.reset(seed=3 + i, options=options)
-    errors = {480: [], 224: [], 64: [], 'marker': []}
+    errors = {480: [], 224: [], 64: []}
     actions = _actions(pools[224].action_space, 8, seed=4)
     infos = {
         size: pool.reset(seed=3, options=options)[1]
@@ -707,11 +705,6 @@ def test_frames_against_the_old_renderer(env_id, colors):
             errors[224].append(_mse(infos[224]['pixels'][i, 0], small))
             pil = Image.fromarray(small).resize((64, 64), Image.BILINEAR)
             errors[64].append(_mse(infos[64]['pixels'][i, 0], pil))
-            mocap = u.data.mocap_pos.copy(), u.data.mocap_quat.copy()
-            u.data.mocap_pos[0] = pools[224].state[i]['controller.position']
-            u.data.mocap_quat[0] = pools[224].state[i]['controller.quaternion']
-            errors['marker'].append(_mse(native[i], u.render()))
-            u.data.mocap_pos[:], u.data.mocap_quat[:] = mocap
         if k < len(actions):
             for i, old in enumerate(olds):
                 old.step(actions[k][i])
@@ -721,12 +714,11 @@ def test_frames_against_the_old_renderer(env_id, colors):
     mse = {size: float(np.mean(v)) for size, v in errors.items()}
     print(
         f'{env_id} {colors} colours frame MSE: native 480 {mse[480]:.2f}, '
-        f'image_shape 224 {mse[224]:.2f}, image_shape 64 {mse[64]:.2f}, '
-        f'native 480 with the old marker moved {mse["marker"]:.2f}'
+        f'image_shape 224 {mse[224]:.2f}, image_shape 64 {mse[64]:.2f}'
     )
     assert max(mse.values()) < FRAME_MSE
     if 'PickAndPlace' not in env_id:
-        assert mse['marker'] < 1.0
+        assert mse[480] < 1.0
     for old in olds:
         old.close()
     for pool in pools.values():

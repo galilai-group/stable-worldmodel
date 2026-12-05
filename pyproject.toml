@@ -26,7 +26,7 @@ dependencies = [
   "rich",
   "hydra-core",
   "typing-extensions>=4.5",
-  "stable-envs @ git+https://github.com/galilai-group/stable-envs@0dfece556c17e9a9f64f9789709709fefd7606d6",
+  "stable-envs @ git+https://github.com/galilai-group/stable-envs@2c8f5f1deef1adf451992a7c53ce52db73c70b0f",
 ]
 
 [project.scripts]
@@ -52,7 +52,7 @@ data = [
 ]
 
 env = [
-    "stable-envs[pusht,navigation] @ git+https://github.com/galilai-group/stable-envs@0dfece556c17e9a9f64f9789709709fefd7606d6",
+    "stable-envs[pusht,navigation] @ git+https://github.com/galilai-group/stable-envs@2c8f5f1deef1adf451992a7c53ce52db73c70b0f",
     "pygame",
     "pymunk",
     "shapely",
@@ -73,17 +73,17 @@ env = [
 # 3.11 (as env does, for gymnasium-robotics), dmc and ogbench take 3.17.
 # The two lines do not install together; see [tool.uv] conflicts.
 fetch = [
-    "stable-envs[robotics] @ git+https://github.com/galilai-group/stable-envs@0dfece556c17e9a9f64f9789709709fefd7606d6",
+    "stable-envs[robotics] @ git+https://github.com/galilai-group/stable-envs@2c8f5f1deef1adf451992a7c53ce52db73c70b0f",
 ]
 dmc = [
-    "stable-envs[dmcontrol] @ git+https://github.com/galilai-group/stable-envs@0dfece556c17e9a9f64f9789709709fefd7606d6",
+    "stable-envs[dmcontrol] @ git+https://github.com/galilai-group/stable-envs@2c8f5f1deef1adf451992a7c53ce52db73c70b0f",
 ]
 ogbench = [
-    "stable-envs[ogbench,ogbench-manipulation] @ git+https://github.com/galilai-group/stable-envs@0dfece556c17e9a9f64f9789709709fefd7606d6",
+    "stable-envs[ogbench,ogbench-manipulation] @ git+https://github.com/galilai-group/stable-envs@2c8f5f1deef1adf451992a7c53ce52db73c70b0f",
 ]
 # swm/PFRocketLanding-v0 and its expert (provisional, as above).
 rocket = [
-    "stable-envs[rocket] @ git+https://github.com/galilai-group/stable-envs@0dfece556c17e9a9f64f9789709709fefd7606d6",
+    "stable-envs[rocket] @ git+https://github.com/galilai-group/stable-envs@2c8f5f1deef1adf451992a7c53ce52db73c70b0f",
     "cvxpy",
 ]
 
