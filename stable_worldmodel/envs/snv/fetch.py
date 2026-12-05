@@ -15,7 +15,10 @@ from stable_worldmodel.envs.snv.core import (
     Record,
     SwmHeld,
     VariationMap,
+    first_column,
+    flat_cat,
     per_row,
+    swm_box,
 )
 
 FETCH_DEFAULT_VARIATIONS = (
@@ -32,6 +35,7 @@ TASKS = ('Reach', 'Push', 'Slide', 'PickAndPlace')
 LIGHT0 = 0.8
 # Mass of ``object0`` in the Gymnasium-Robotics Fetch models.
 OBJECT_MASS = 2.0
+_OUTPUTS = ('observation', 'achieved_goal', 'desired_goal')
 _GOAL_ENV_IDS = {
     f'Fetch{task}{reward}-v4': (task, bool(reward))
     for task in TASKS
@@ -40,48 +44,13 @@ _GOAL_ENV_IDS = {
 
 
 def _box(low, high, init, shape=None):
-    from stable_worldmodel import spaces as swm_spaces
-
-    return swm_spaces.Box(
-        low=low,
-        high=high,
-        shape=shape,
-        dtype=np.float64,
-        init_value=np.array(init, dtype=np.float64),
-    )
+    return swm_box(low, high, init, shape, dtype=np.float64)
 
 
 def _discrete(n, init):
     from stable_worldmodel import spaces as swm_spaces
 
     return swm_spaces.Discrete(n, init_value=init)
-
-
-class FetchVariationMap(VariationMap):
-    """The SWM Fetch leaves.
-
-    stable-envs takes the SWM names as reset options and draws them as the
-    SWM wrapper did. An ``init_value`` leaf passes its value to every reset
-    that neither draws nor sets it.
-    """
-
-    def set_init_value(self, values):
-        for name in values:
-            leaf = self.leaves.get(name)
-            if leaf is not None and not leaf.held:
-                self.leaves[name] = replace(leaf, pinned=True)
-        return super().set_init_value(values)
-
-
-def _cat(*parts):
-    return torch.cat([p.reshape(p.shape[0], -1) for p in parts], dim=-1)
-
-
-def _first(row: dict, *keys) -> np.ndarray:
-    for key in keys:
-        if key in row:
-            return np.asarray(row[key], np.float64)
-    raise KeyError(f'the dataset row has none of the columns {list(keys)}')
 
 
 def _yaw(quat: np.ndarray) -> np.ndarray:
@@ -112,9 +81,15 @@ class FetchAdapter(Adapter):
     ``compute_reward(achieved_goal, desired_goal, info)`` is stable-envs'
     Fetch ``compute_reward``, which gives the Gymnasium-Robotics reward for
     goal relabelling (HER); ``env.unwrapped`` of a ``gym.make`` env and
-    ``policy.state`` have it. The step info of a ``gym.make`` env has
-    ``is_success``, as Gymnasium-Robotics gives it.
+    ``pool.envs[i].unwrapped`` have it. The step info of a ``gym.make`` env
+    has ``is_success``, as Gymnasium-Robotics gives it.
+
+    The step columns come from the stable-envs step outputs; the reset
+    columns come from ``env.source_info``.
     """
+
+    exposed = ('compute_reward',)
+    dataset_callables = frozenset()
 
     def configure(self, kwargs) -> Config:
         kwargs = dict(kwargs)
@@ -135,28 +110,19 @@ class FetchAdapter(Adapter):
         resolution = int(kwargs.pop('resolution', 224))
         self.record = record
         self.variation = self.make_variation()
-        names = {
-            **record.names,
-            'compute_reward': lambda s: self.pool.env.compute_reward,
-        }
         config = super().configure(kwargs)
         return replace(
-            config,
-            cls=record.cls,
-            record=replace(record, names=names),
-            frame_size=resolution,
+            config, cls=record.cls, record=record, frame_size=resolution
         )
+
+    def compute_reward(self, achieved_goal, desired_goal, info=None):
+        """The Gymnasium-Robotics reward of ``achieved_goal`` and
+        ``desired_goal``, from stable-envs' Fetch ``compute_reward``."""
+        return self.pool.env.compute_reward(achieved_goal, desired_goal, info)
 
     @property
     def has_object(self) -> bool:
         return not self.record.cls.startswith('FetchReach')
-
-    def _snv_leaf(self, path: str) -> torch.Tensor:
-        env = self.pool.env
-        for name, offset, width in env.variation_space.flat_layout():
-            if name == path:
-                return env.get_variation()[:, offset : offset + width]
-        raise KeyError(path)
 
     def make_variation(self) -> VariationMap:
         leaves = {
@@ -166,13 +132,12 @@ class FetchAdapter(Adapter):
             'background.color': Leaf(
                 space=_box(0.0, 1.0, [0.1, 0.1, 0.1], (3,)),
                 path='background.color',
-                read=lambda s: self._snv_leaf('sky.color'),
+                read='variation:sky.color',
             ),
             'light.intensity': Leaf(
                 space=_box(0.0, 1.0, [0.7], (1,)),
                 path='light.intensity',
-                read=lambda s: self._snv_leaf('light.diffuse').double()
-                * LIGHT0,
+                read=lambda s: s['variation:light.diffuse'].double() * LIGHT0,
             ),
             'camera.angle_delta': Leaf(
                 space=_box(-10.0, 10.0, [[0.0, 0.0]], (1, 2)),
@@ -226,9 +191,9 @@ class FetchAdapter(Adapter):
             held['object.color'] = Leaf(space=object_color)
         if held:
             leaves.update(SwmHeld(held).expand_spec(None))
-        return FetchVariationMap(leaves, default=FETCH_DEFAULT_VARIATIONS)
+        return VariationMap(leaves, default=FETCH_DEFAULT_VARIATIONS)
 
-    def reset_options(self, options, rows):
+    def reset_options(self, options, rows, state):
         options = dict(options)
         options.pop('object_qpos', None)
         options.pop('goal_state', None)
@@ -264,17 +229,38 @@ class FetchAdapter(Adapter):
                     field[pick] = value[pick]
         return state
 
-    def gym_info(self, info, phase):
+    def columns(self, state, out, source, rows):
+        if out is None:
+            info = source()
+            pick = torch.as_tensor(rows, device=info['observation'].device)
+            parts = {k: info[k][pick] for k in _OUTPUTS}
+        else:
+            parts = {k: out[k].clone() for k in _OUTPUTS}
+        proprio, goal = parts['observation'], parts['desired_goal']
+        cols = {
+            'proprio': proprio,
+            'goal_state': goal,
+            'state': flat_cat(proprio, goal).float(),
+        }
+        if self.record.observation == ('observation',):
+            cols['observation'] = cols['state']
+        else:
+            cols.update(parts)
+        return cols
+
+    def gym_info(self, info, phase, source):
         if phase == 'step':
-            info['is_success'] = (
-                self.pool.state['is_success'][0].cpu().numpy()[()]
-            )
+            info['is_success'] = source()['is_success'][0].cpu().numpy()[()]
         return info
 
-    def dataset_options(self, init_row, goal_row):
+    def dataset_options(self, init_row, goal_row, callables=None):
         n = 25 if self.has_object else 10
-        start = _first(init_row, 'proprio', 'observation')[:n]
-        end = _first(goal_row, 'goal_proprio', 'goal_observation')[:n]
+        start = first_column(
+            init_row, 'proprio', 'observation', dtype=np.float64
+        )[:n]
+        end = first_column(
+            goal_row, 'goal_proprio', 'goal_observation', dtype=np.float64
+        )[:n]
         if not self.has_object:
             return {'goal_state': end[0:3]}
         from gymnasium_robotics.utils.rotations import euler2quat
@@ -294,18 +280,9 @@ def fetch_record(task: str, dense: bool, flat: bool) -> Record:
     cls = f'Fetch{task}{reward or ("" if flat else "Dict")}'
     n = 10 if task == 'Reach' else 25
     goal = gym.spaces.Box(-np.inf, np.inf, (3,), np.float64)
-    names = {
-        'proprio': 'source_info.observation',
-        'goal_state': 'source_info.desired_goal',
-        'state': lambda s: _cat(
-            s['source_info.observation'], s['source_info.desired_goal']
-        ).float(),
-        'is_success': 'source_info.is_success',
-    }
     if flat:
         space = gym.spaces.Box(-np.inf, np.inf, (n + 3,), np.float32)
         observation = ('observation',)
-        names['observation'] = 'state'
     else:
         space = gym.spaces.Dict(
             {
@@ -316,16 +293,14 @@ def fetch_record(task: str, dense: bool, flat: bool) -> Record:
                 'desired_goal': goal,
             }
         )
-        observation = ('observation', 'achieved_goal', 'desired_goal')
-        for key in observation:
-            names[key] = f'source_info.{key}'
+        observation = _OUTPUTS
     return Record(
         cls=cls,
         env_name=f'Fetch{task}{reward}-v4',
         observation_space=space,
         observation=observation,
         info=('proprio', 'state', 'goal_state'),
-        names=names,
+        names={'is_success': 'source_info.is_success'},
         render_size=480,
         adapter=FetchAdapter,
     )
@@ -342,7 +317,6 @@ RECORDS = {
 __all__ = [
     'FETCH_DEFAULT_VARIATIONS',
     'FetchAdapter',
-    'FetchVariationMap',
     'RECORDS',
     'fetch_record',
 ]

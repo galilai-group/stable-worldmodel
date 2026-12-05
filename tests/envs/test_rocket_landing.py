@@ -281,16 +281,40 @@ def test_sampled_variation(names):
     world.close()
 
 
+def test_variation_space_keeps_the_swm_leaves():
+    pool = SnvPool(ENV_ID, num_envs=1)
+    old = legacy.RocketLandingEnv()
+    new_space, old_space = pool.variation_space, old.variation_space
+    assert isinstance(new_space, swm.spaces.Dict)
+    assert sorted(new_space.names()) == sorted(old_space.names())
+    for name in old_space.names():
+        a = swm.utils.get_in(new_space, name.split('.'))
+        b = swm.utils.get_in(old_space, name.split('.'))
+        assert isinstance(b, type(a)), name
+        np.testing.assert_array_equal(a.low, b.low, err_msg=name)
+        np.testing.assert_array_equal(a.high, b.high, err_msg=name)
+        assert a.dtype == b.dtype, name
+        assert a.shape == b.shape, name
+        np.testing.assert_array_equal(a.init_value, b.init_value, name)
+    pool.close()
+    old.close()
+
+
 def test_partial_reset_starts_the_seeded_episode():
-    pool = SnvPool(ENV_ID, num_envs=3)
+    """The reset row draws from its RenderState (``to_render_state``)."""
+    pool = SnvPool(ENV_ID, num_envs=3, image_shape=(32, 32))
+    assert callable(getattr(pool.env, 'to_render_state', None))
     _, infos = pool.reset(seed=10)
     before = infos['observation'].copy()
+    pixels = infos['pixels'].copy()
     _, infos = pool.reset(seed=[None, 21, None], mask=np.array([0, 1, 0]))
     after = infos['observation'].copy()
     np.testing.assert_array_equal(after[[0, 2]], before[[0, 2]])
-    fresh = SnvPool(ENV_ID, num_envs=3)
-    _, infos = fresh.reset(seed=20)
-    np.testing.assert_array_equal(after[1], infos['observation'][1])
+    np.testing.assert_array_equal(infos['pixels'][[0, 2]], pixels[[0, 2]])
+    fresh = SnvPool(ENV_ID, num_envs=3, image_shape=(32, 32))
+    _, fresh_infos = fresh.reset(seed=20)
+    np.testing.assert_array_equal(after[1], fresh_infos['observation'][1])
+    np.testing.assert_array_equal(infos['pixels'][1], fresh_infos['pixels'][1])
     pool.close()
     fresh.close()
 

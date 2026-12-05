@@ -34,9 +34,6 @@ TASKS = ('Reach', 'Push', 'Slide', 'PickAndPlace')
 IDS = [f'swm/Fetch{t}{k}-v3' for t in TASKS for k in ('', 'Dense', 'Dict')]
 FLAT = [f'swm/Fetch{t}-v3' for t in TASKS]
 OBJECT_IDS = [i for i in IDS if 'Reach' not in i]
-# After a PickAndPlace step, stable-envs computes the source observation
-# back from the State, which equals the source up to rounding.
-ROUNDING = {'rtol': 1e-12, 'atol': 1e-12}
 EXACT = {'rtol': 0, 'atol': 0}
 STEPS = 200
 COLORS = {
@@ -50,11 +47,7 @@ COLORS = {
 FRAME_MSE = 25.0
 
 
-def _tolerance(env_id):
-    return ROUNDING if 'PickAndPlace' in env_id else {}
-
-
-def _same(a, b, tolerance, err_msg=''):
+def _same(a, b, tolerance=None, err_msg=''):
     if tolerance:
         np.testing.assert_allclose(a, b, err_msg=err_msg, **tolerance)
     else:
@@ -222,7 +215,7 @@ def test_same_state_rollout_matches_the_old_env(env_id):
     olds = [legacy.FetchWrapper(**_old_kwargs(env_id)) for _ in range(n)]
     for i, old in enumerate(olds):
         old.reset(seed=i)
-    tolerance = _tolerance(env_id) or EXACT
+    tolerance = EXACT
     successes = moved = 0
     worst = 0.0
     for episode in range(STEPS // 50):
@@ -280,7 +273,6 @@ def test_gym_make_matches_the_old_env(env_id):
     assert env.action_space == old.action_space
     obs, info = env.reset(seed=3)
     old_obs, old_info = old.reset(seed=3)
-    tolerance = _tolerance(env_id)
     np.testing.assert_equal(obs, old_obs)
     assert set(info) == set(old_info)
     for action in _actions(env.action_space, 60, seed=1):
@@ -290,16 +282,16 @@ def test_gym_make_matches_the_old_env(env_id):
         )
         if isinstance(obs, dict):
             for key, value in old_obs.items():
-                _same(obs[key], value, tolerance, key)
+                _same(obs[key], value, err_msg=key)
         else:
-            _same(obs, old_obs, tolerance)
+            _same(obs, old_obs)
         assert reward == old_reward
         assert (terminated, truncated) == (old_terminated, old_truncated)
         assert set(info) == set(old_info)
         for key, value in old_info.items():
             assert type(info[key]) is type(value), key
             if isinstance(value, np.ndarray):
-                _same(info[key], value, tolerance, key)
+                _same(info[key], value, err_msg=key)
             else:
                 assert info[key] == value, key
         if terminated or truncated:
@@ -334,11 +326,7 @@ def test_rollouts_match_the_old_env(env_id):
     actions = _actions(world.envs.action_space, 50)
     keys = _keys(env_id)
     new = _rollout(world.envs, actions, keys, seed=5)
-    _assert_same_rollout(
-        new,
-        _old_rollout(env_id, 3, actions, keys, 5),
-        **_tolerance(env_id),
-    )
+    _assert_same_rollout(new, _old_rollout(env_id, 3, actions, keys, 5))
     assert new[-1]['truncated'].all()
     world.close()
 
@@ -980,8 +968,17 @@ def test_old_import_paths():
     with pytest.warns(DeprecationWarning, match='deprecated'):
         importlib.reload(fetch)
     assert package.DEFAULT_VARIATIONS == FETCH_DEFAULT_VARIATIONS
-    env = package.FetchWrapper('FetchPushDense-v4', flatten=False)
+    with pytest.warns(DeprecationWarning, match='FetchWrapper'):
+        env = package.FetchWrapper('FetchPushDense-v4', flatten=False)
     assert isinstance(env, SnvEnv)
     assert env._pool.cls == 'FetchPushDense'
     assert isinstance(env.observation_space, gym.spaces.Dict)
+    env.close()
+    with pytest.warns(DeprecationWarning, match='FetchWrapper'):
+        env = package.FetchWrapper('FetchPush-v4', {'block.mass': [3.0]}, 64)
+    env.reset(seed=0)
+    np.testing.assert_allclose(
+        env._pool.variation_values()['block.mass'], [[3.0]]
+    )
+    assert env.render().shape == (64, 64, 3)
     env.close()

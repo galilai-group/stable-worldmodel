@@ -30,13 +30,10 @@ class RocketAdapter(Adapter):
     ``'quaternion'``. The ``randomize_drop`` and ``accelerate_drop`` reset
     options pass to stable-envs as they are. The info columns are the keys
     of ``env.source_info``: the observation and the ``out_of_bounds``,
-    ``fatal_collision`` and ``env_complete`` flags. stable-envs draws only
-    a State of every env, so a partial reset draws its rows from the
-    RenderState.
+    ``fatal_collision`` and ``env_complete`` flags.
     """
 
     source_columns = True
-    full_state_render = True
 
     def configure(self, kwargs) -> Config:
         kwargs = dict(kwargs)
