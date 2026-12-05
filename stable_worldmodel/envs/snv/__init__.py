@@ -8,7 +8,7 @@ returns :class:`SnvEnv`, a single env over the same pool. Each id has a
 records to :data:`RECORDS`.
 """
 
-from stable_worldmodel.envs.snv import nav, pusht
+from stable_worldmodel.envs.snv import nav, ogbench, pusht
 from stable_worldmodel.envs.snv.core import (
     W8,
     Adapter,
@@ -22,7 +22,11 @@ from stable_worldmodel.envs.snv.core import (
 )
 from stable_worldmodel.envs.snv.env import SnvEnv
 
-RECORDS: dict[str, Record] = {**pusht.RECORDS, **nav.RECORDS}
+RECORDS: dict[str, Record] = {
+    **pusht.RECORDS,
+    **nav.RECORDS,
+    **ogbench.RECORDS,
+}
 """``swm/*`` id -> record, for the ids that run on stable-envs."""
 
 __all__ = [
