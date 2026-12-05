@@ -54,3 +54,26 @@ def test_two_room_expert_gives_the_old_actions():
             atol=1e-6,
             seed=seed * 10,
         )
+
+
+def test_rocket_landing_expert_gives_the_old_actions():
+    import pytest
+
+    pytest.importorskip('cvxpy')
+    pytest.importorskip('PyFlyt')
+    from stable_worldmodel.policy import RocketLandingExpert
+
+    from .legacy.rocket_expert import ExpertPolicy as LegacyRocketExpert
+
+    world = swm.World('swm/PFRocketLanding-v0', num_envs=3, image_shape=(8, 8))
+    new, old = RocketLandingExpert(), LegacyRocketExpert()
+    new.set_env(world.envs)
+    old.set_env(world.envs)
+    _, infos = world.envs.reset(seed=0)
+    for _ in range(15):
+        action = new.get_action(infos)
+        expected = old.get_action(infos)
+        assert action.shape == (3, 7)
+        np.testing.assert_array_equal(action, expected)
+        _, _, _, _, infos = world.envs.step(action)
+    world.close()

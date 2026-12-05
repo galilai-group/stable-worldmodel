@@ -81,6 +81,11 @@ dmc = [
 ogbench = [
     "stable-envs[ogbench,ogbench-manipulation] @ git+https://github.com/galilai-group/stable-envs@7d29204eba675c4816726b1152dc7ed1fcbfd7df",
 ]
+# swm/PFRocketLanding-v0 and its expert (provisional, as above).
+rocket = [
+    "stable-envs[rocket] @ git+https://github.com/galilai-group/stable-envs@7d29204eba675c4816726b1152dc7ed1fcbfd7df",
+    "cvxpy",
+]
 
 format = [
     "h5py",
@@ -118,6 +123,13 @@ dev = [
 [build-system]
 requires = ["uv_build>=0.9.21,<0.10.0"]
 build-backend = "uv_build"
+
+# PyFlyt 0.29.0 declares numpy<2 but runs on numpy 2, as in stable-envs.
+# This replaces its metadata for uv only; pip still resolves numpy<2.
+[[tool.uv.dependency-metadata]]
+name = "pyflyt"
+version = "0.29.0"
+requires-dist = ["numba", "numpy", "scipy", "gymnasium", "pettingzoo", "pybullet", "pyyaml"]
 
 [tool.uv]
 conflicts = [

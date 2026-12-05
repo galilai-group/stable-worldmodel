@@ -563,5 +563,6 @@ Policy = BasePolicy
 
 from stable_worldmodel.policy.experts import (  # noqa: E402, F401
     PushTWeakPolicy,
+    RocketLandingExpert,
     TwoRoomExpert,
 )

@@ -1,9 +1,9 @@
-import gymnasium as gym
-import gymnasium_robotics
+def __getattr__(name):
+    if name in ('DEFAULT_VARIATIONS', 'FetchWrapper'):
+        from . import fetch
 
-from .fetch import FetchWrapper
+        return getattr(fetch, name)
+    raise AttributeError(name)
 
 
-gym.register_envs(gymnasium_robotics)
-
-__all__ = ['FetchWrapper']
+__all__ = ['DEFAULT_VARIATIONS', 'FetchWrapper']
