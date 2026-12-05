@@ -871,7 +871,9 @@ class SnvPool:
         rows = variation[pick.to(variation.device)]
         if self._subset_variation:
             try:
-                return self.env.render(state, variation=rows)
+                # Compiled rows as ``style``: the DM Control classes take
+                # ``variation`` only as leaf values.
+                return self.env.render(state, style=rows)
             except TypeError:
                 # The class keeps the variation in the State and draws
                 # each row's own appearance from it.
