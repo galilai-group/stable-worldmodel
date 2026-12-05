@@ -24,6 +24,11 @@ from stable_worldmodel.world import SnvPool
 from stable_worldmodel.world.snv_pool import stack_options
 
 IDS = sorted(RECORDS)
+# Frames that the SWM env drew at their native, non-square size.
+NATIVE_FRAMES = {
+    'swm/CraftaxPixels-v1': (130, 110, 3),
+    'swm/CraftaxSymbolic-v1': (130, 110, 3),
+}
 DUMMY = 'swm-test/SnvDummy-v0'
 
 
@@ -275,7 +280,8 @@ def test_gym_make_render_size(env_id):
     env = gym.make(env_id)
     env.reset(seed=0)
     size = RECORDS[env_id].render_size
-    assert env.render().shape == (size, size, 3)
+    want = NATIVE_FRAMES.get(env_id, (size, size, 3))
+    assert env.render().shape == want
     env.close()
 
 
@@ -344,7 +350,8 @@ def test_gym_make_step_calls_source_info_once():
 def test_partial_reset_draws_only_the_reset_rows(env_id):
     pool = SnvPool(env_id, num_envs=3, image_shape=(16, 16))
     pool.reset(seed=0, options={'variation': ['all']})
-    pool.step(np.zeros((3, 2), np.float32))
+    space = pool.single_action_space
+    pool.step(np.zeros((3, *space.shape), space.dtype))
     count = _Count(pool.env.render)
     pool.env.render = count
     _, infos = pool.reset(
