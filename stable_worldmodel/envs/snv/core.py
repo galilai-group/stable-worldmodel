@@ -42,8 +42,9 @@ class Config:
         record: The record of the id for these arguments, such as a record
             with another observation space for another task.
         init_value: ``{SWM leaf: value}`` defaults of variation leaves.
-        frame_size: Size of the frames that ``render()`` of a ``gym.make``
-            env returns, or None for ``record.render_size``.
+        frame_size: Size, or ``(H, W)``, of the frames that ``render()``
+            of a ``gym.make`` env returns, or None for
+            ``record.render_size``.
         frames: Whether the info columns need the frame of every step,
             such as a pixel observation.
     """
@@ -52,7 +53,7 @@ class Config:
     kwargs: dict
     record: Record
     init_value: dict = field(default_factory=dict)
-    frame_size: int | None = None
+    frame_size: int | tuple[int, int] | None = None
     frames: bool = False
 
 
@@ -805,7 +806,8 @@ class Record:
             a constant. ``Adapter.configure`` can return a record with other
             names.
         goal: Whether the ``goal`` info column holds the goal frame.
-        render_size: Size of the frames that the SWM env drew.
+        render_size: Size of the frames that the SWM env drew, or
+            ``(H, W)`` for frames that are not square.
         action_dtype: dtype of a continuous action space, or None for the
             dtype of the stable-envs action. The action space is discrete
             when the stable-envs action dtype is not floating.
@@ -819,7 +821,7 @@ class Record:
     info: tuple[str, ...] = ()
     names: Mapping[str, Any] = field(default_factory=dict)
     goal: bool = False
-    render_size: int = 224
+    render_size: int | tuple[int, int] = 224
     action_dtype: Any = None
     adapter: type[Adapter] = Adapter
 

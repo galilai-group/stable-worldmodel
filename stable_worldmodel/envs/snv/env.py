@@ -90,11 +90,12 @@ class SnvEnv(gym.Env):
     def render(self):
         frame = self._pool.frames([0])
         size = self._pool.frame_size
-        if frame.shape[1] != size:
+        shape = (size, size) if isinstance(size, int) else tuple(size)
+        if tuple(frame.shape[1:3]) != shape:
             from torchvision.transforms.v2.functional import resize
 
             chw = frame.permute(0, 3, 1, 2)
-            frame = resize(chw, [size, size], antialias=True)
+            frame = resize(chw, list(shape), antialias=True)
             frame = frame.permute(0, 2, 3, 1)
         return frame[0].cpu().numpy()
 
