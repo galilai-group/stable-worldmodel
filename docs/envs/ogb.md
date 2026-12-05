@@ -20,7 +20,12 @@ Three environment families are available:
 
 The three ids run on [stable-envs](https://github.com/galilai-group/stable-envs), which keeps OGBench's physics, tasks, rewards and info, and steps all the envs of a `World` as one batch. Install them with the `ogbench` extra (`pip install 'stable-worldmodel[ogbench]'`). This extra needs MuJoCo 3.17, so you cannot install it together with the `env` extra. This install split is provisional.
 
-These settings are not available yet, and raise `NotImplementedError`: Cube `env_type` other than `'single'`, `multiview=True`, the arena maze (`maze_type='arena'`), the ball maze (`maze_env_type='ball'`) and the humanoid teleport maze.
+These settings are not available yet, and raise `NotImplementedError`:
+
+- Cube `env_type` other than `'single'`, and `multiview=True`.
+- The Cube and Scene variation leaves `cube.start_position`, `cube.start_yaw`, `cube.goal_position` and `cube.goal_yaw`. They stay in `variation_space`, but a reset or an `init_value` that names them raises the error. `'all'` and the `cube` group do not draw them. The cube start and the target come from OGBench's own draws.
+- The arena maze (`maze_type='arena'`), the ball maze (`maze_env_type='ball'`) and the humanoid teleport maze.
+- The maze arguments `maze_unit` and `maze_height` at values other than the defaults, and `physics_timestep`, `control_timestep` and `mode`.
 
 ```python
 import stable_worldmodel as swm

@@ -29,7 +29,10 @@ import mujoco  # noqa: E402
 
 import stable_worldmodel as swm  # noqa: E402
 from stable_worldmodel.envs.snv import RECORDS, SnvEnv  # noqa: E402
-from stable_worldmodel.envs.snv.ogbench import set_new_target  # noqa: E402
+from stable_worldmodel.envs.snv.ogbench import (  # noqa: E402
+    UNMAPPED_LEAVES,
+    set_new_target,
+)
 from stable_worldmodel.policy import OGBenchExpert, RandomPolicy  # noqa: E402
 from stable_worldmodel.world import EnvPool, SnvPool  # noqa: E402
 
@@ -51,8 +54,10 @@ CASES = [
     ('swm/OGBCube-v0', {'ob_type': 'pixels'}),
     ('swm/OGBCube-v0', {'mode': 'data_collection'}),
     ('swm/OGBScene-v0', {}),
+    ('swm/OGBScene-v0', {'ob_type': 'pixels'}),
     ('swm/OGBScene-v0', {'mode': 'data_collection'}),
     ('swm/OGBMaze-v0', {}),
+    ('swm/OGBMaze-v0', {'ob_type': 'pixels'}),
     ('swm/OGBMaze-v0', {'loco_env_type': 'ant', 'maze_type': 'medium'}),
     (
         'swm/OGBMaze-v0',
@@ -366,13 +371,173 @@ def test_same_state_rollout_matches_the_old_env(env_id):
 
 
 @pytest.mark.parametrize(
+    ('env_id', 'kwargs'),
+    [
+        ('swm/OGBCube-v0', {}),
+        ('swm/OGBScene-v0', {}),
+        ('swm/OGBCube-v0', {'reward_task_id': 2}),
+    ],
+    ids=['Cube', 'Scene', 'Cube-reward_task_id'],
+)
+def test_task_mode_same_state_rollout_matches_the_old_env(env_id, kwargs):
+    """Task mode, the eval mode, with ``terminate_at_goal``. Env 0 starts
+    at its goal, so it succeeds and terminates; the other envs take random
+    actions. An env that terminates is not compared after that step."""
+    cube = env_id == 'swm/OGBCube-v0'
+    task = {} if 'reward_task_id' in kwargs else {'task_id': 2}
+    olds = [OLD[env_id](**kwargs) for _ in range(N)]
+    for i, old in enumerate(olds):
+        old.reset(seed=i, options={**task, **(OGBENCH_CUBE if cube else {})})
+    pool = SnvPool(env_id, num_envs=N, **kwargs)
+    if cube:
+        pool.reset(seed=0, options=task)
+        # The cube of env 0 goes to its target.
+        state = pool.env.get_state()
+        qpos = snv.get_field(state, 'physics/qpos')
+        target = pool.source_info()['privileged/target_block_pos'][0]
+        qpos[0, 14:17] = target.to(qpos)
+        snv.set_field(state, 'physics/qpos', qpos)
+        pool.update_state(state)
+    else:
+        # Env 0 takes a task whose goal is its start.
+        info = olds[0].unwrapped.cur_task_info
+        infos = [dict(info, task_name='reached', goal=info['init'])]
+        infos += [info] * (N - 1)
+        for old, row in zip(olds, infos, strict=True):
+            old.reset(seed=0, options={'task_info': row})
+        pool.reset(seed=0, options=[{'task_info': row} for row in infos])
+    space = pool.action_space
+    space.seed(0)
+    live = np.ones(N, bool)
+    terminations = 0
+    for t in range(STEPS):
+        action = space.sample()
+        state = pool.env.get_state()
+        for i in np.flatnonzero(live):
+            _write_manipulation(olds[i], state, i)
+        _, _, terminated, _, infos = pool.step(action)
+        for i in np.flatnonzero(live):
+            obs, reward, term, _, info = olds[i].step(action[i])
+            error = np.abs(infos['observation'][i, 0] - obs).max()
+            assert error < 1e-6, (t, i, error)
+            assert infos['reward'][i, 0] == reward, (t, i)
+            assert bool(terminated[i]) == bool(term), (t, i)
+            assert bool(infos['success'][i, 0]) == bool(info['success'])
+        terminations += int(terminated[live].sum())
+        live &= ~terminated
+    assert not live[0]
+    assert terminations > 0
+    pool.close()
+    for old in olds:
+        old.close()
+
+
+def _old_frame(old, size):
+    """The old env's frame of its current MuJoCo data. The old mazes draw
+    with a new MuJoCo renderer on their model and data, because their
+    OSMesa renderer can give damaged frames on the CPU."""
+    raw = old.unwrapped
+    if hasattr(raw, 'custom_camera'):
+        renderer = mujoco.Renderer(raw.model, size, size)
+        renderer.update_scene(raw.data, camera=raw.custom_camera)
+        frame = renderer.render()[..., :3].copy()
+        renderer.close()
+        return frame
+    previous = None
+    for _ in range(6):
+        frame = np.asarray(old.render())[..., :3].copy()
+        if previous is not None and np.array_equal(previous, frame):
+            return frame
+        previous = frame
+    pytest.fail('the old renderer gave no stable frame')
+
+
+def _mse(a, b):
+    return float(((np.asarray(a, float) - np.asarray(b, float)) ** 2).mean())
+
+
+LOOK = {
+    'cube.color': np.array([[0.9, 0.2, 0.1]]),
+    'floor.color': np.array([[0.3, 0.3, 0.2], [0.5, 0.4, 0.3]]),
+    'light.intensity': np.array([0.5]),
+}
+
+
+@pytest.mark.parametrize(
+    ('env_id', 'kwargs', 'look', 'bound'),
+    [
+        ('swm/OGBCube-v0', {}, {}, 4.0),
+        ('swm/OGBCube-v0', {'ob_type': 'pixels'}, {}, 1.5),
+        ('swm/OGBCube-v0', {}, LOOK, 6.0),
+        ('swm/OGBScene-v0', {}, {}, 6.0),
+        ('swm/OGBMaze-v0', {'add_noise_to_goal': False}, {}, 5.0),
+    ],
+    ids=['Cube', 'Cube-pixels', 'Cube-look', 'Scene', 'PointMaze'],
+)
+def test_frames_against_the_old_env(env_id, kwargs, look, bound):
+    """Raw frame MSE (0-255 scale) against the old env at the same
+    States, over random steps."""
+    pool = SnvPool(env_id, num_envs=1, **kwargs)
+    old = OLD[env_id](**kwargs)
+    new_options, old_options = {'task_id': 2}, {'task_id': 2}
+    if look:
+        new_options['variation_values'] = look
+    old_values = dict(look)
+    if env_id == 'swm/OGBCube-v0':
+        old_values.update(OGBENCH_CUBE['variation_values'])
+    if old_values:
+        old_options['variation_values'] = old_values
+    pool.reset(seed=0, options=new_options)
+    old.reset(seed=0, options=old_options)
+    space = pool.action_space
+    space.seed(0)
+    errors = []
+    for t in range(16):
+        if t:
+            pool.step(space.sample())
+        if t % 5:
+            continue
+        if env_id == 'swm/OGBMaze-v0':
+            _write_maze(old, pool, 0)
+        else:
+            _write_manipulation(old, pool.env.get_state(), 0)
+        frame = pool.frames([0])[0].cpu().numpy()
+        reference = _old_frame(old, frame.shape[0])
+        assert reference.shape == frame.shape
+        errors.append(_mse(frame, reference))
+    assert max(errors) < bound, errors
+    pool.close()
+    old.close()
+
+
+def test_goal_frame_against_the_old_env():
+    """stable-envs draws the pixel goal (``target``) at the stored goal
+    State; the old env drew it after two random steps from the goal, with
+    the arm hidden."""
+    pool = SnvPool('swm/OGBCube-v0', num_envs=1, ob_type='pixels')
+    old = CubeEnv(ob_type='pixels')
+    _, infos = pool.reset(seed=0, options={'task_id': 2})
+    _, info = old.reset(seed=0, options={'task_id': 2, **OGBENCH_CUBE})
+    assert infos['target'][0, 0].shape == info['target'].shape
+    error = _mse(infos['target'][0, 0], info['target'])
+    assert error < 2.0, error
+    pool.close()
+    old.close()
+
+
+@pytest.mark.parametrize(
     'kwargs',
-    [{}, {'loco_env_type': 'ant', 'maze_type': 'medium'}],
-    ids=['point', 'ant'],
+    [
+        {},
+        {'loco_env_type': 'ant', 'maze_type': 'medium'},
+        {'loco_env_type': 'humanoid', 'maze_type': 'medium'},
+    ],
+    ids=['point', 'ant', 'humanoid'],
 )
 def test_maze_same_state_rollout_matches_the_old_env(kwargs):
     """The point agent starts in the goal cell and goes to the goal, so the
-    rollout reaches the goal and terminates; the ant takes random
+    rollout reaches the goal and terminates. The ant starts from the state
+    option at a moved position, and the ant and the humanoid take random
     actions."""
     pool = SnvPool(
         'swm/OGBMaze-v0', num_envs=N, add_noise_to_goal=False, **kwargs
@@ -380,11 +545,19 @@ def test_maze_same_state_rollout_matches_the_old_env(kwargs):
     _, infos = pool.reset(seed=0, options={'task_id': 2})
     goal = pool.state['task.goal_pos'].cpu().numpy()[:, :2]
     point = not kwargs
+    qpos = qvel = None
     if point:
-        start = np.concatenate([goal + [1.5, 1.0], np.zeros((N, 2))], 1)
+        qpos, qvel = goal + [1.5, 1.0], np.zeros((N, 2))
+    elif kwargs['loco_env_type'] == 'ant':
+        source = pool.source_info()
+        qpos = source['qpos'].cpu().numpy() + np.pad([0.5, -0.5], (0, 13))
+        qvel = source['qvel'].cpu().numpy()
+    if qpos is not None:
+        start = np.concatenate([qpos, qvel], 1)
         options = [{'task_id': 2, 'state': row} for row in start]
         _, infos = pool.reset(seed=0, options=options)
-        np.testing.assert_allclose(infos['observation'][:, 0], start[:, :2])
+        np.testing.assert_allclose(pool.source_info()['qpos'].cpu(), qpos)
+        np.testing.assert_allclose(pool.source_info()['qvel'].cpu(), qvel)
     olds = [MazeEnv(add_noise_to_goal=False, **kwargs) for _ in range(N)]
     for i, old in enumerate(olds):
         old.reset(seed=i, options={'task_id': 2})
@@ -444,7 +617,7 @@ def test_reset_leaf_columns_keep_the_start_after_steps():
     world = _world('swm/OGBCube-v0', num_envs=2)
     world.set_policy(RandomPolicy(seed=0))
     world.reset(seed=0, options={'variation': ['cube', 'agent']})
-    names = ['cube.start_position', 'agent.ee_start_position']
+    names = ['agent.ee_start_position']
     start = {k: world.infos[f'variation.{k}'][:, 0].copy() for k in names}
     for _ in range(5):
         world.infos = world.envs.step(world.policy.get_action(None))[-1]
@@ -520,7 +693,8 @@ def test_sampled_variation(env_id, names):
     leaves = [
         n
         for n in space.names()
-        if names == ['all'] or n == names[0] or n.startswith(names[0] + '.')
+        if (names == ['all'] or n == names[0] or n.startswith(names[0] + '.'))
+        and (env_id == 'swm/OGBMaze-v0' or n not in UNMAPPED_LEAVES)
     ]
     assert leaves
     for name in leaves:
@@ -533,6 +707,32 @@ def test_sampled_variation(env_id, names):
         if not hasattr(leaf, 'n'):
             assert (values[name] >= leaf.low - 1e-6).all(), name
             assert (values[name] <= leaf.high + 1e-6).all(), name
+    world.close()
+
+
+@pytest.mark.parametrize('env_id', ['swm/OGBCube-v0', 'swm/OGBScene-v0'])
+def test_unmapped_cube_leaves_are_refused(env_id):
+    """stable-envs does not read the cube start and goal leaves yet, so
+    they cannot be set or drawn, and the defaults do not draw them."""
+    world = _world(env_id, num_envs=2)
+    world.set_policy(RandomPolicy(seed=0))
+    name = 'cube.start_position'
+    leaf = swm.utils.get_in(world.envs.variation_space, name.split('.'))
+    with pytest.raises(NotImplementedError, match=name):
+        world.reset(seed=0, options={'variation': [name]})
+    with pytest.raises(NotImplementedError, match='cube.goal_yaw'):
+        world.reset(
+            seed=0, options={'variation_values': {'cube.goal_yaw': [1.0]}}
+        )
+    with pytest.raises(NotImplementedError, match=name):
+        SnvPool(env_id, num_envs=1, init_value={name: [[0.4, 0.1]]})
+    for names in (['all'], ['cube']):
+        world.reset(seed=0, options={'variation': names})
+        assert not any(f'variation.{k}' in world.infos for k in UNMAPPED_LEAVES)
+    world.reset(seed=1)
+    np.testing.assert_allclose(
+        world.envs.variation_values()[name], [leaf.init_value] * 2
+    )
     world.close()
 
 
@@ -612,7 +812,8 @@ def test_pixel_observation_is_the_frame():
     frames = pool.env.render().numpy()
     assert infos['observation'].shape == (2, 1, 224, 224, 3)
     np.testing.assert_array_equal(infos['observation'][:, 0], frames)
-    goal = pool.env.render(pool.env.goal_render_state(pool._state)).numpy()
+    state = pool.env.get_state()
+    goal = pool.env.render(pool.env.goal_render_state(state)).numpy()
     np.testing.assert_array_equal(infos['target'][:, 0], goal)
     _, _, _, _, infos = pool.step(np.zeros((2, 5), np.float32))
     np.testing.assert_array_equal(
@@ -624,6 +825,14 @@ def test_pixel_observation_is_the_frame():
     np.testing.assert_array_equal(infos['observation'][0, 0], before[0])
     np.testing.assert_array_equal(
         infos['observation'][1, 0], pool.env.render().numpy()[1]
+    )
+    np.testing.assert_array_equal(infos['target'][0, 0], goal[0])
+    before = infos['observation'][:, 0].copy()
+    action = np.full((2, 5), 0.5, np.float32)
+    _, _, _, _, infos = pool.step(action, mask=np.array([True, False]))
+    np.testing.assert_array_equal(infos['observation'][1, 0], before[1])
+    np.testing.assert_array_equal(
+        infos['observation'][0, 0], pool.env.render().numpy()[0]
     )
     pool.close()
 
@@ -668,6 +877,13 @@ def test_set_new_target_moves_the_target():
         )
     assert obs.shape == (28,) and info['env_name'] == 'Cube'
     assert not np.array_equal(info['privileged/target_block_pos'], after[0])
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore', DeprecationWarning)
+        raw = pool.envs[0].unwrapped
+        with pytest.raises(NotImplementedError, match='state option'):
+            raw.set_state(np.zeros(21), np.zeros(20))
+        with pytest.raises(NotImplementedError, match='dataset'):
+            raw.set_target_pos(0, np.zeros(3))
     pool.close()
     pool = SnvPool('swm/OGBCube-v0', num_envs=1)
     pool.reset(seed=0)
@@ -681,8 +897,12 @@ def test_set_new_target_moves_the_target():
     [
         ('swm/OGBCube-v0', {'env_type': 'double'}, 'env_type'),
         ('swm/OGBCube-v0', {'multiview': True}, 'multiview'),
-        ('swm/OGBScene-v0', {'env_type': 'triple'}, 'env_type'),
         ('swm/OGBMaze-v0', {'maze_type': 'arena'}, 'arena'),
+        ('swm/OGBMaze-v0', {'maze_unit': 2.0}, 'maze_unit'),
+        ('swm/OGBMaze-v0', {'maze_height': 1.0}, 'maze_height'),
+        ('swm/OGBMaze-v0', {'physics_timestep': 0.002}, 'physics_timestep'),
+        ('swm/OGBMaze-v0', {'control_timestep': 0.05}, 'control_timestep'),
+        ('swm/OGBMaze-v0', {'mode': 'task'}, 'mode'),
         ('swm/OGBMaze-v0', {'maze_env_type': 'ball'}, 'ball'),
         (
             'swm/OGBMaze-v0',
@@ -696,6 +916,28 @@ def test_set_new_target_moves_the_target():
 def test_unsupported_settings_raise(env_id, kwargs, match):
     with pytest.raises(NotImplementedError, match=match):
         SnvPool(env_id, num_envs=1, **kwargs)
+
+
+@pytest.mark.parametrize(
+    ('env_id', 'kwargs'),
+    [
+        ('swm/OGBScene-v0', {'env_type': 'single'}),
+        ('swm/OGBCube-v0', {'ob_type': 'state'}),
+        ('swm/OGBScene-v0', {'ob_type': 'state'}),
+        ('swm/OGBMaze-v0', {'ob_type': 'state'}),
+        ('swm/OGBMaze-v0', {'use_oracle_rep': True}),
+        ('swm/OGBMaze-v0', {'maze_unit': 4.0, 'maze_height': 0.5}),
+    ],
+)
+def test_settings_without_effect_are_accepted(env_id, kwargs):
+    """Settings that had no effect in the SWM envs still work; an
+    ``ob_type`` other than ``'pixels'`` gives the state observation."""
+    space = RECORDS[env_id].observation_space
+    env = gym.make(env_id, **kwargs)
+    obs, _ = env.reset(seed=0)
+    assert env.observation_space == space and obs.shape == space.shape
+    env.step(env.action_space.sample())
+    env.close()
 
 
 @pytest.mark.parametrize(
@@ -776,24 +1018,26 @@ def test_ogbench_expert_gives_the_old_actions(env_id, policy_type):
         w.close()
 
 
-def test_expert_makes_no_source_info_call():
-    pool = SnvPool('swm/OGBCube-v0', num_envs=2, mode='data_collection')
+def test_expert_makes_one_source_info_call_per_target_switch():
+    """A step makes one ``source_info`` call; ``get_action`` makes one more
+    when some envs get new targets, whatever their number."""
+    pool = SnvPool('swm/OGBCube-v0', num_envs=4, mode='data_collection')
     policy = OGBenchExpert(seed=0)
     policy.set_env(pool)
     _, infos = pool.reset(seed=0)
-    calls = []
-    source_info = pool.env.source_info
-
-    def counted(state):
-        calls.append(1)
-        return source_info(state)
-
-    pool.env.source_info = counted
-    for _ in range(30):
+    count = _Count(pool.env.source_info)
+    pool.env.source_info = count
+    switches = 0
+    for _ in range(STEPS):
+        before = len(count.calls)
         action = policy.get_action(infos)
-        before = len(calls)
+        switched = len(count.calls) - before
+        assert switched in (0, 1)
+        switches += switched
+        before = len(count.calls)
         infos = pool.step(action)[-1]
-        assert len(calls) - before == 1
+        assert len(count.calls) - before == 1
+    assert switches > 0
     pool.close()
 
 
@@ -865,10 +1109,16 @@ def test_dataset_options_start_like_the_eval_callables():
     rows = _cube_rows([3, 4, 5], offsets)
     pool = SnvPool('swm/OGBCube-v0', num_envs=3)
     goal_rows = [{'goal_privileged/block_0_pos': r['goal']} for r in rows]
+    # The callables read qpos and qvel only from the start row.
+    starts = [{'qpos': r['qpos'], 'qvel': r['qvel']} for r in rows]
     options = [
         pool.adapter.dataset_options(r, g)
-        for r, g in zip(rows, goal_rows, strict=True)
+        for r, g in zip(starts, goal_rows, strict=True)
     ]
+    for option, row in zip(options, rows, strict=True):
+        np.testing.assert_array_equal(
+            option['task_info']['init_xyzs'][0], row['privileged/block_0_pos']
+        )
     _, infos = pool.reset(seed=0, options=options)
     np.testing.assert_allclose(
         infos['qpos'][:, 0], np.stack([r['qpos'] for r in rows])
@@ -919,6 +1169,16 @@ def test_dataset_evaluation_with_several_envs():
         results['episode_successes'], [True, True, False]
     )
     world.close()
+
+
+def test_dataset_options_refuse_reward_task_id():
+    """The goal of ``reward_task_id`` would replace the dataset goal."""
+    rows = _cube_rows([3], [(0, 0, 0)])
+    pool = SnvPool('swm/OGBCube-v0', num_envs=1, reward_task_id=2)
+    goal = {'goal_privileged/block_0_pos': rows[0]['goal']}
+    with pytest.raises(ValueError, match='reward_task_id'):
+        pool.adapter.dataset_options(rows[0], goal)
+    pool.close()
 
 
 @pytest.mark.parametrize('env_id', ['swm/OGBScene-v0', 'swm/OGBMaze-v0'])
