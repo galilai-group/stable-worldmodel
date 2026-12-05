@@ -28,7 +28,12 @@ import torch
 from typing_extensions import deprecated
 
 from stable_worldmodel.envs.snv import RECORDS
-from stable_worldmodel.envs.snv.core import Adapter, Record, seeded_bits
+from stable_worldmodel.envs.snv.core import (
+    Adapter,
+    Record,
+    frame_shape,
+    seeded_bits,
+)
 from stable_worldmodel.wrapper.default import _resolve_resample
 
 # PIL resample constant -> torchvision mode. PIL's NEAREST picks the pixel
@@ -36,6 +41,20 @@ from stable_worldmodel.wrapper.default import _resolve_resample
 _INTERPOLATION = {0: 'nearest-exact', 2: 'bilinear', 3: 'bicubic'}
 _ID_TAG = 0x1D
 _RNG_TAG = 0x5EED
+
+
+def _zeros(value, batch: int):
+    if torch.is_tensor(value):
+        return value.new_zeros((batch, *value.shape[1:]))
+    return np.zeros((batch, *value.shape[1:]), value.dtype)
+
+
+def _copy(value):
+    if torch.is_tensor(value):
+        return value.detach().cpu().numpy().copy()
+    if isinstance(value, np.ndarray):
+        return value.copy()
+    return [list(v) if isinstance(v, list) else v for v in value]
 
 
 def _numpy(value, batch: int) -> np.ndarray:
@@ -83,8 +102,10 @@ class StateRouter:
     A name is read, in this order, from the record names of the id, from
     the State fields (a chain of names reads the one field whose name ends
     with it, as ``stable_envs.Fields`` does), from the variation leaves of
-    the episode, and as ``source_info.<key>`` from ``env.source_info``.
-    Every value is on the env device.
+    the episode, from the last value of the info columns, and as
+    ``source_info.<key>`` from ``env.source_info``. ``'variation:<path>'``
+    reads the installed stable-envs variation leaf ``<path>``. Every value
+    is on the env device.
     ``state.agent.position`` is a ``(num_envs, ...)`` tensor and
     ``state[i]`` is env ``i``, with NumPy values. ``state['a.b']`` reads
     the chain ``a.b``.
@@ -96,7 +117,15 @@ class StateRouter:
             adapter does not name it.
     """
 
-    __slots__ = ('_fields', '_names', '_variation', '_source', '_chain')
+    __slots__ = (
+        '_fields',
+        '_names',
+        '_variation',
+        '_source',
+        '_chain',
+        '_columns',
+        '_leaf',
+    )
 
     def __init__(
         self,
@@ -105,12 +134,16 @@ class StateRouter:
         variation: Mapping[str, Any],
         source: Callable[[], Any] | None = None,
         chain: tuple[str, ...] = (),
+        columns: Mapping[str, Any] | None = None,
+        leaf: Callable[[str], Any] | None = None,
     ):
         object.__setattr__(self, '_fields', fields)
         object.__setattr__(self, '_names', names)
         object.__setattr__(self, '_variation', variation)
         object.__setattr__(self, '_source', source)
         object.__setattr__(self, '_chain', chain)
+        object.__setattr__(self, '_columns', columns or {})
+        object.__setattr__(self, '_leaf', leaf)
 
     def __getattr__(self, name: str):
         if name.startswith('_'):
@@ -122,6 +155,8 @@ class StateRouter:
 
     def __getitem__(self, key):
         if isinstance(key, str):
+            if key.startswith('variation:') and self._leaf is not None:
+                return self._leaf(key[len('variation:') :])
             return self._resolve((*self._chain, *key.split('.')))
         return _Row(self, key)
 
@@ -129,7 +164,7 @@ class StateRouter:
         raise AttributeError('the state is read-only')
 
     def __dir__(self):
-        names = {*self._names, *self._variation}
+        names = {*self._names, *self._variation, *self._columns}
         n = len(self._chain)
         parts = {
             k.split('.')[n]
@@ -145,6 +180,17 @@ class StateRouter:
 
     def __repr__(self):
         return f'StateRouter({".".join(self._chain) or "<root>"})'
+
+    def _at(self, chain: tuple[str, ...]) -> StateRouter:
+        return StateRouter(
+            self._fields,
+            self._names,
+            self._variation,
+            self._source,
+            chain,
+            self._columns,
+            self._leaf,
+        )
 
     def _resolve(self, chain: tuple[str, ...]):
         import stable_envs as snv
@@ -169,15 +215,11 @@ class StateRouter:
             ambiguous = error
         if dotted in self._variation:
             return self._variation[dotted]
+        if dotted in self._columns:
+            return self._columns[dotted]
         if chain[0] == 'source_info' and self._source is not None:
             if len(chain) == 1:
-                return StateRouter(
-                    self._fields,
-                    self._names,
-                    self._variation,
-                    self._source,
-                    chain,
-                )
+                return self._at(chain)
             return self._source()['/'.join(chain[1:])]
         if ambiguous is not None:
             raise ambiguous
@@ -185,17 +227,13 @@ class StateRouter:
         if node is not None or any(
             k.startswith(prefix) for k in (*self._names, *self._variation)
         ):
-            return StateRouter(
-                self._fields, self._names, self._variation, self._source, chain
-            )
+            return self._at(chain)
         raise KeyError(f'the state has no name {dotted!r}')
 
     def _root(self) -> StateRouter:
         if not self._chain:
             return self
-        return StateRouter(
-            self._fields, self._names, self._variation, self._source
-        )
+        return self._at(())
 
 
 class _Row:
@@ -277,9 +315,11 @@ class _LegacyEnv:
         return _LegacyVariation(self._pool, self._index, ())
 
     def __getattr__(self, name: str):
-        legacy = self._pool.adapter.legacy
-        if name in legacy:
-            return legacy[name](self._pool, self._index)
+        adapter = self._pool.adapter
+        if name in adapter.legacy:
+            return adapter.legacy[name](self._pool, self._index)
+        if name in adapter.exposed:
+            return getattr(adapter, name)
         if name in self._WRITES:
             raise NotImplementedError(
                 f'{name}: envs that run on stable-envs do not support '
@@ -328,13 +368,16 @@ def _same(a, b) -> bool:
 def _stack(values: list, rows: np.ndarray):
     """One value, if every reset env has the same, else ``(num_envs, ...)``.
 
-    The envs that do not reset take the value of the first one that does.
+    Dicts that differ stay a list of one dict per env. The envs that do not
+    reset take the value of the first one that does.
     """
     picked = [values[i] for i in np.flatnonzero(rows)]
     first = picked[0]
     if all(_same(first, v) for v in picked[1:]):
         return first
     filled = [v if rows[i] else first for i, v in enumerate(values)]
+    if any(isinstance(v, Mapping) for v in picked):
+        return filled
     try:
         return np.stack([np.asarray(v) for v in filled])
     except ValueError:
@@ -347,7 +390,8 @@ def stack_options(options, rows: np.ndarray) -> dict:
     """One options dict from one dict, or a list of one dict per env.
 
     A value that every reset env has the same stays one value; other values
-    become ``(num_envs, ...)`` arrays, also inside ``variation_values``.
+    become ``(num_envs, ...)`` arrays, also inside ``variation_values``, and
+    dicts become a list of one dict per env.
 
     Raises:
         ValueError: If the list does not have one entry per env, or the
@@ -404,10 +448,15 @@ class SnvPool:
     ``reset`` and ``step`` return the info columns that ``MegaWrapper``
     gives for the Gymnasium ids, stacked as ``(num_envs, 1, ...)``.
 
+    ``reset`` and ``step`` return a new dict over the pool's buffers, so a
+    caller can replace an entry, as ``World.evaluate`` does with the
+    dataset goal columns.
+
     stable-envs draws ``pixels`` and ``goal`` at the size that the SWM env
-    drew (``Record.render_size``), and the pool resizes the whole batch
-    once on the env device, as ``MegaWrapper`` resized each frame with
-    PIL. A reset draws frames only for the envs that reset.
+    drew (``Record.render_size``, square or ``(H, W)``), and the pool
+    resizes the whole batch once on the env device, as ``MegaWrapper``
+    resized each frame with PIL. A reset draws frames only for the envs
+    that reset.
 
     Args:
         env_name: ``swm/*`` id with a record in
@@ -457,22 +506,23 @@ class SnvPool:
         self.cls = config.cls
         self.env_name = self.record.env_name
         self.frame_size = config.frame_size or self.record.render_size
+        self.frame_shape = frame_shape(self.frame_size)
         self._wants_frames = config.frames
         if image_shape is not None:
             image_shape = tuple(int(n) for n in image_shape)
         native = getattr(snv, self.cls).native_size
-        size = self.record.render_size
+        height, width = frame_shape(self.record.render_size)
         if (
             _native_render
             and image_shape is not None
             and image_shape[0] == image_shape[1]
             and native in (None, image_shape[0])
         ):
-            size = image_shape[0]
+            height = width = image_shape[0]
         make = dict(config.kwargs)
         make.setdefault('device', device)
-        if native in (None, size):
-            make.setdefault('size', size)
+        if height == width and native in (None, height):
+            make.setdefault('size', height)
         self.env = snv.make(self.cls, num_envs=num_envs, **make)
         self.device = self.env.device
         self.image_shape = image_shape
@@ -493,7 +543,15 @@ class SnvPool:
         self._steps = np.zeros(num_envs, dtype=np.int64)
         self._ids = np.zeros(num_envs, dtype=np.int64)
         self._watch: list[str] = []
-        self._subset_variation = True
+        self._render_states = callable(
+            getattr(self.env, 'to_render_state', None)
+        )
+        self._leaf_layout = {
+            p: (o, w, tuple(self._leaf_space(p).shape))
+            for p, o, w in self.env.variation_space.flat_layout()
+        }
+        self._last_columns: dict[str, Any] = {}
+        self._warned_callables = False
         self._state = None
         self._source = None
         self._snapshot: dict[str, np.ndarray] = {}
@@ -502,9 +560,7 @@ class SnvPool:
         self._router: StateRouter | None = None
         self._infos: dict[str, Any] | None = None
         self.adapter.bind(self)
-        install = self.adapter.variation.set_init_value(config.init_value)
-        if install:
-            self.env.set_variation(install)
+        self.adapter.variation.set_init_value(config.init_value)
         self._names = dict(self.record.names)
         self.single_action_space = self._action_space()
         self.action_space = gym.vector.utils.batch_space(
@@ -564,8 +620,29 @@ class SnvPool:
                 self._names,
                 self._device_snapshot,
                 self.source_info,
+                columns=self._last_columns,
+                leaf=self.installed_leaf,
             )
         return self._router
+
+    def _leaf_space(self, path: str):
+        node = self.env.variation_space
+        for part in path.split('.'):
+            node = node[part]
+        return node
+
+    def installed_leaf(self, path: str) -> torch.Tensor:
+        """``(num_envs, ...)`` values of the installed stable-envs variation
+        leaf ``path``, on the env device.
+
+        Raises:
+            KeyError: If the class has no such variation leaf.
+        """
+        if path not in self._leaf_layout:
+            raise KeyError(f'{self.cls} has no variation leaf {path!r}')
+        offset, width, shape = self._leaf_layout[path]
+        rows = self.env.get_variation()[:, offset : offset + width]
+        return rows.reshape(-1, *shape)
 
     def source_info(self):
         """``env.source_info`` of the current State, computed once."""
@@ -616,7 +693,8 @@ class SnvPool:
             self._reseed(values[rows & given])
         options = stack_options(options, rows)
         watch = options.get('variation')
-        snv_options = self.adapter.reset_options(dict(options), rows)
+        previous = None if self._state is None else self.state
+        snv_options = self.adapter.reset_options(dict(options), rows, previous)
         snv_options, pending = self.adapter.variation.options(
             snv_options, rows, values, given
         )
@@ -655,7 +733,7 @@ class SnvPool:
             terminated=np.zeros(b, bool),
             truncated=np.zeros(b, bool),
         )
-        return None, self._infos
+        return None, dict(self._infos)
 
     def step(
         self, actions: np.ndarray, mask: np.ndarray | None = None
@@ -716,11 +794,11 @@ class SnvPool:
             reward.astype(np.float32),
             terminated,
             truncated,
-            self._infos,
+            dict(self._infos),
         )
 
     def update_state(
-        self, state, rows=None, snap: bool = False
+        self, state, rows=None, snap: bool = False, write: bool = True
     ) -> dict[str, np.ndarray]:
         """Write a State that changed between steps and update the info.
 
@@ -736,18 +814,51 @@ class SnvPool:
             snap: Whether the variation columns of ``rows`` take the
                 variation of the new State, such as a new target position.
                 If False, they keep the values of the episode start.
+            write: Whether to write ``state`` into the env. False when the
+                env already holds it, such as the State that a stable-envs
+                call returns after it changed the env.
 
         Returns:
-            ``{column: (num_envs, ...) array}`` of the env columns.
+            ``{column: (num_envs, ...) array}`` copies of the env columns.
         """
         mask = self._rows(rows)
-        self.env.set_state(state, rows=mask)
-        self._set_state(self.env.get_state())
+        if write:
+            self.env.set_state(state, rows=mask)
+            state = self.env.get_state()
+        self._set_state(state)
         values = self._read_variation(mask) if snap else None
         cols, images = self._gather(mask, None, snap=values)
-        env_cols = {k: cols[k] for k in self._columns}
+        env_cols = {k: _copy(cols[k]) for k in self._columns}
         self._store(np.flatnonzero(mask), cols, images)
         return env_cols
+
+    def dataset_options(
+        self, init_rows: list, goal_rows: list, callables=None
+    ) -> list[dict]:
+        """Reset options of each env from its dataset rows, with
+        :meth:`Adapter.dataset_options`.
+
+        Warns once when ``callables`` has methods that the mapping does not
+        do (``Adapter.dataset_callables``): ``evaluate`` does not call them
+        on these ids.
+        """
+        methods = sorted(
+            {spec['method'] for spec in callables or ()}
+            - set(self.adapter.dataset_callables)
+        )
+        if methods and not self._warned_callables:
+            self._warned_callables = True
+            warnings.warn(
+                f'{self.spec.id}: evaluate(dataset=...) does not call the '
+                f'callables {methods}; the env starts from the dataset row '
+                'with the reset options of its dataset mapping',
+                UserWarning,
+                stacklevel=3,
+            )
+        return [
+            self.adapter.dataset_options(init, goal, callables)
+            for init, goal in zip(init_rows, goal_rows, strict=True)
+        ]
 
     def get_episode_data(self, index: int) -> dict | None:
         """Episode data of env ``index``; these envs have none."""
@@ -826,7 +937,11 @@ class SnvPool:
 
         variation = self.adapter.variation
         router = StateRouter(
-            snv.Fields(self._state), self._names, {}, self.source_info
+            snv.Fields(self._state),
+            self._names,
+            {},
+            self.source_info,
+            leaf=self.installed_leaf,
         )
         values = variation.read(router, self.env.get_variation())
         pick = torch.as_tensor(np.flatnonzero(rows), device=self.device)
@@ -859,43 +974,53 @@ class SnvPool:
     def _render(self, idx, goal=False) -> torch.Tensor:
         """``(n, H, W, 3)`` frames of the rows ``idx`` at the drawn size.
 
-        A State of some rows draws with the variation of those rows.
+        The pool chooses how it draws some rows when it makes the env. A
+        class with ``to_render_state`` keeps the appearance in the State,
+        so the rows draw from their RenderState (or their goal render
+        state). Other classes draw the rows with the compiled variation of
+        those rows.
         """
         if len(idx) == self.num_envs and not goal:
             return self.env.render()
         pick = torch.as_tensor(idx, dtype=torch.long)
-        state = self._state[pick.to(self._state.device)]
         if goal:
+            state = self._state[pick.to(self._state.device)]
             state = self.env.goal_render_state(state)
+        elif self._render_states:
+            state = self.env.to_render_state(self._state)
+            return self.env.render(state[pick.to(state.device)])
+        else:
+            state = self._state[pick.to(self._state.device)]
+        if self._render_states:
+            return self.env.render(state)
         variation = self.env.get_variation()
-        rows = variation[pick.to(variation.device)]
-        if self._subset_variation:
-            try:
-                # Compiled rows as ``style``: the DM Control classes take
-                # ``variation`` only as leaf values.
-                return self.env.render(state, style=rows)
-            except TypeError:
-                # The class keeps the variation in the State and draws
-                # each row's own appearance from it.
-                self._subset_variation = False
-        return self.env.render(state)
+        # DM Control takes compiled rows only as ``style``.
+        return self.env.render(
+            state, style=variation[pick.to(variation.device)]
+        )
 
-    def frames(self, idx) -> torch.Tensor:
-        """Frames of the rows ``idx`` at this reset or step, drawn once."""
-        return self._drawn(idx)[0]
+    def frames(self, idx, goal: bool = False) -> torch.Tensor:
+        """``(n, H, W, 3)`` uint8 frames of the rows ``idx`` at the drawn
+        size, on the env device, drawn once per State.
 
-    def _drawn(self, idx) -> tuple[torch.Tensor, float]:
+        Args:
+            idx: Indices of the rows.
+            goal: Whether to draw the goal frame of each row (the goal
+                render state of the class) instead of the current frame.
+        """
+        return self._drawn(idx, goal)[0]
+
+    def _drawn(self, idx, goal: bool = False) -> tuple[torch.Tensor, float]:
         """``(frames, seconds)`` of the rows ``idx`` at this State."""
-        key = tuple(int(i) for i in idx)
-        cache = self.__dict__.get('_frame_cache')
-        if cache is None or cache[0] != key:
+        key = (goal, tuple(int(i) for i in idx))
+        cache = self.__dict__.setdefault('_frame_cache', {})
+        if key not in cache:
             start = time.perf_counter()
-            frames = self._render(idx)
+            frames = self._render(idx, goal=goal)
             if self.device.type == 'cuda':
                 torch.cuda.synchronize(self.device)
-            cache = (key, frames, time.perf_counter() - start)
-            self._frame_cache = cache
-        return cache[1], cache[2]
+            cache[key] = (frames, time.perf_counter() - start)
+        return cache[key]
 
     def _images(self, idx, reset: bool) -> tuple[dict, float | None]:
         images, elapsed = {}, None
@@ -903,7 +1028,7 @@ class SnvPool:
             frames, elapsed = self._drawn(idx)
             images['pixels'] = self._frames('pixels', frames)
         if reset and self.record.goal:
-            images['goal'] = self._frames('goal', self._render(idx, goal=True))
+            images['goal'] = self._frames('goal', self.frames(idx, goal=True))
         return images, elapsed
 
     def _frames(self, key: str, frames: torch.Tensor):
@@ -959,6 +1084,7 @@ class SnvPool:
         b = self.num_envs
         idx = np.flatnonzero(rows)
         cols = self.adapter.columns(self.state, out, self.source_info, rows)
+        cols = self._merge_columns(cols, idx, out is None)
         self._columns = tuple(cols)
         if self._wants_frames and self.image_shape is None:
             self._drawn(idx)
@@ -988,6 +1114,31 @@ class SnvPool:
             seconds[idx] = elapsed / max(len(idx), 1)
             moved['render_time'] = seconds
         return moved, images
+
+    def _merge_columns(self, cols: dict, idx, reset: bool) -> dict:
+        """Columns of every env: after a reset, a value of the reset rows
+        only goes into the last value of its column. Keeps the last value
+        of each column for the state router."""
+        b = self.num_envs
+        for k, v in cols.items():
+            if not (torch.is_tensor(v) or isinstance(v, np.ndarray)):
+                continue
+            if reset and len(idx) < b and v.ndim and v.shape[0] == len(idx):
+                last = self._last_columns.get(k)
+                if last is None or tuple(last.shape[1:]) != tuple(v.shape[1:]):
+                    last = _zeros(v, b)
+                if torch.is_tensor(last):
+                    full = last.clone()
+                    full[torch.as_tensor(idx, device=full.device)] = (
+                        torch.as_tensor(v, device=full.device)
+                    )
+                else:
+                    full = np.array(last)
+                    full[idx] = np.asarray(v)
+                cols[k] = v = full
+            if v.ndim and v.shape[0] == b:
+                self._last_columns[k] = v
+        return cols
 
     def _store(self, idx, cols, images, full=False, **values):
         """Write the columns of the rows ``idx`` into the info buffers."""

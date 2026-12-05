@@ -26,7 +26,7 @@ dependencies = [
   "rich",
   "hydra-core",
   "typing-extensions>=4.5",
-  "stable-envs @ git+https://github.com/galilai-group/stable-envs@7d29204eba675c4816726b1152dc7ed1fcbfd7df",
+  "stable-envs @ git+https://github.com/galilai-group/stable-envs@0dfece556c17e9a9f64f9789709709fefd7606d6",
 ]
 
 [project.scripts]
@@ -52,7 +52,7 @@ data = [
 ]
 
 env = [
-    "stable-envs[pusht,navigation] @ git+https://github.com/galilai-group/stable-envs@7d29204eba675c4816726b1152dc7ed1fcbfd7df",
+    "stable-envs[pusht,navigation] @ git+https://github.com/galilai-group/stable-envs@0dfece556c17e9a9f64f9789709709fefd7606d6",
     "pygame",
     "pymunk",
     "shapely",
@@ -73,14 +73,14 @@ env = [
 # 3.11 (as env does, for gymnasium-robotics), dmc and ogbench take 3.17.
 # The two lines do not install together; see [tool.uv] conflicts.
 fetch = [
-    "stable-envs[robotics] @ git+https://github.com/galilai-group/stable-envs@7d29204eba675c4816726b1152dc7ed1fcbfd7df",
+    "stable-envs[robotics] @ git+https://github.com/galilai-group/stable-envs@0dfece556c17e9a9f64f9789709709fefd7606d6",
 ]
 dmc = [
-    "stable-envs[dmcontrol] @ git+https://github.com/galilai-group/stable-envs@7d29204eba675c4816726b1152dc7ed1fcbfd7df",
+    "stable-envs[dmcontrol] @ git+https://github.com/galilai-group/stable-envs@0dfece556c17e9a9f64f9789709709fefd7606d6",
     "stable_baselines3>=2.0.0",
 ]
 ogbench = [
-    "stable-envs[ogbench,ogbench-manipulation] @ git+https://github.com/galilai-group/stable-envs@7d29204eba675c4816726b1152dc7ed1fcbfd7df",
+    "stable-envs[ogbench,ogbench-manipulation] @ git+https://github.com/galilai-group/stable-envs@0dfece556c17e9a9f64f9789709709fefd7606d6",
 ]
 
 format = [
