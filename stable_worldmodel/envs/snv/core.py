@@ -386,7 +386,11 @@ class VariationMap:
         names = out.pop('variation', None)
         values = dict(out.pop('variation_values', None) or {})
         listed = names is not None or self.default is not None
-        sampled = self.expand(names if names is not None else self.default) if listed else []
+        sampled = (
+            self.expand(names if names is not None else self.default)
+            if listed
+            else []
+        )
         unknown = sorted(set(values) - set(self.leaves))
         if unknown:
             raise ValueError(f'no variation leaves {unknown}')
