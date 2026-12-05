@@ -15,11 +15,11 @@ from stable_worldmodel.policy import (
 )
 from stable_worldmodel.world import EnvPool, SnvPool
 
+from .legacy.pusht import PushT as OldPushT
+from .legacy.two_room import TwoRoomEnv as OldTwoRoom
+
 IDS = ['swm/PushT-v1', 'swm/TwoRoom-v1']
-OLD = {
-    'swm/PushT-v1': 'stable_worldmodel.envs.pusht.env:PushT',
-    'swm/TwoRoom-v1': 'stable_worldmodel.envs.two_room.env:TwoRoomEnv',
-}
+OLD = {'swm/PushT-v1': OldPushT, 'swm/TwoRoom-v1': OldTwoRoom}
 
 
 def _old_id(env_id):
