@@ -40,6 +40,10 @@ class Record:
             ``observation`` or ``info`` that the source info has is read
             from it.
         source_drop: Keys of the source info that are not info columns.
+        source_columns: Whether the other keys of the source info are
+            ``World`` info columns. If False, only the ``gym.make`` env
+            gives them, as in old SWM, where ``World`` kept only the info
+            keys of the reset.
         info_arrays: Whether the ``gym.make`` env gives scalar info values
             as 0-d arrays, not Python numbers, as the old env did.
         goal: Whether the ``goal`` info column holds the goal image.
@@ -71,6 +75,7 @@ class Record:
     names: dict[str, Any] = field(default_factory=dict)
     source_info: bool = False
     source_drop: tuple[str, ...] = ()
+    source_columns: bool = True
     info_arrays: bool = False
     goal: bool = False
     renames: dict[str, str] = field(default_factory=dict)
@@ -318,6 +323,7 @@ def _craftax(cls, shape, env_name, render_size=None):
         observation=('observation',),
         source_info=True,
         source_drop=('achievements',),
+        source_columns=False,
         info_arrays=True,
         render_size=render_size or shape[0],
         convert={'backend': _jax_backend},
@@ -525,9 +531,13 @@ class SnvEnv(gym.Env):
             keys.append('goal')
         info = {}
         for k in keys:
-            value = infos[k][0, 0]
+            value = np.asarray(infos[k][0, 0])
             scalar = value.ndim == 0 and not self._record.info_arrays
             info[k] = value.item() if scalar else value.copy()
+        if not self._record.source_columns:
+            for k, v in self._pool.source_values().items():
+                if k not in observation:
+                    info[k] = np.array(v[0])
         info['env_name'] = self._pool.env_name
         return info
 

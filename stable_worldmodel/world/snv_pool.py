@@ -671,6 +671,16 @@ class SnvPool:
             out.pop('variation_values', None)
         return out, colors
 
+    def source_values(self) -> dict[str, np.ndarray]:
+        """``{key: (num_envs, ...) array}`` of the source info of the state,
+        without the keys of ``Record.source_drop``."""
+        info = self.env.source_info(self._state)
+        return {
+            k: _numpy(info[k], self.num_envs)
+            for k in info.keys()
+            if k not in self.record.source_drop
+        }
+
     def close(self):
         """Release the stable-envs environment."""
         self.env.close()
@@ -776,18 +786,13 @@ class SnvPool:
         b = self.num_envs
         state = self.state
         record = self.record
-        source = {}
-        if record.source_info:
-            info = self.env.source_info(self._state)
-            source = {
-                k: info[k] for k in info.keys() if k not in record.source_drop
-            }
+        source = self.source_values() if record.source_info else {}
         cols = {
-            k: _numpy(source.pop(k) if k in source else state[k], b)
+            k: source.pop(k) if k in source else _numpy(state[k], b)
             for k in (*record.observation, *record.info)
         }
-        for k, v in source.items():
-            cols[k] = _numpy(v, b)
+        if record.source_columns:
+            cols.update(source)
         self._columns = tuple(cols)
         if self._watch:
             values = self.variation_values()

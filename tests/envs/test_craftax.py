@@ -100,6 +100,7 @@ def test_info_columns_match_the_old_env(env_id):
         world.infos = world.envs.step(world.policy.get_action(None))[-1]
     old_keys = set(old.infos) - {'render_time'}
     assert set(new.infos) == old_keys
+    assert not any(k.startswith('Achievements/') for k in new.infos)
     for key in old_keys:
         if key == 'env_name':
             assert new.infos[key] == old.infos[key]
@@ -131,7 +132,13 @@ def test_rollouts_match_the_old_env(env_id):
         np.testing.assert_array_equal(reward, old_reward)
         np.testing.assert_array_equal(terminated, old_terminated)
         if env_id in PIXELS:
-            np.testing.assert_array_equal(a['pixels'], b['pixels'])
+            np.testing.assert_array_equal(
+                new.envs.env.render().numpy(),
+                np.stack([e.render() for e in old.envs.envs]),
+            )
+            # torchvision and PIL bilinear resizes round a few values apart.
+            diff = a['pixels'].astype(int) - b['pixels'].astype(int)
+            assert np.abs(diff).max() <= 1
     new.close()
     old.close()
 
