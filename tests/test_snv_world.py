@@ -67,14 +67,16 @@ def _dtype(value):
 
 
 @pytest.mark.parametrize('env_id', IDS)
-def test_gym_make_info_matches_the_old_env(env_id):
-    infos = {}
+@pytest.mark.parametrize('options', [None, {'variation': ['all']}])
+def test_gym_make_info_matches_the_old_env(env_id, options):
+    infos, reset_keys = {}, {}
     for name in (env_id, _old_id(env_id)):
         env = gym.make(name)
-        env.reset(seed=0)
+        reset_keys[name] = set(env.reset(seed=0, options=options)[1])
         infos[name] = env.step(env.action_space.sample())[-1]
         env.close()
     new, old = infos[env_id], infos[_old_id(env_id)]
+    assert reset_keys[env_id] == reset_keys[_old_id(env_id)]
     assert set(new) == set(old)
     for key, value in old.items():
         assert type(new[key]) is type(value) or (

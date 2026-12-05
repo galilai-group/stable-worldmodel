@@ -36,7 +36,8 @@ class SnvEnv(gym.Env):
     :data:`stable_worldmodel.envs.snv.RECORDS`. It is a pool of one env, so
     it steps as ``World`` does. ``env.unwrapped.<name>`` reads
     ``state[0].<name>`` of the pool, and ``variation_space`` holds the
-    variation of the env after each reset.
+    variation of the env after each reset. The info has the keys of the
+    SWM env's info; the ``variation.*`` columns are ``World`` columns only.
 
     Args:
         env_name: ``swm/*`` id with a record.
@@ -114,7 +115,6 @@ class SnvEnv(gym.Env):
     def _info(self, infos, phase: str) -> dict:
         observation = self._pool.record.observation
         keys = [k for k in self._pool.columns if k not in observation]
-        keys += [k for k in infos if k.startswith('variation.')]
         if 'goal' in infos:
             keys.append('goal')
         info = {k: _info_value(infos[k][0][0]) for k in keys}

@@ -160,20 +160,64 @@ def _value_dtype(space) -> np.dtype:
     return np.dtype(np.int64 if hasattr(space, 'n') else space.dtype)
 
 
-def _draw(space, rng: np.random.Generator, n: int) -> np.ndarray:
-    """``n`` uniform draws of an SWM leaf space."""
+def _size(space) -> int:
     if hasattr(space, 'n'):
-        start = int(getattr(space, 'start', 0))
-        return rng.integers(start, start + int(space.n), n).astype(np.int64)
+        return 1
+    if hasattr(space, 'nvec'):
+        return int(np.asarray(space.nvec).size)
+    return int(np.prod(space.shape, dtype=np.int64))
+
+
+def _from_uniform(space, u: np.ndarray) -> np.ndarray:
+    """Values of an SWM leaf space from ``(n, size)`` uniforms in [0, 1)."""
+    n = len(u)
+    if hasattr(space, 'n'):
+        start, count = int(getattr(space, 'start', 0)), int(space.n)
+        k = np.minimum((u[:, 0] * count).astype(np.int64), count - 1)
+        return start + k
     if hasattr(space, 'nvec'):
         nvec = np.asarray(space.nvec)
         start = np.asarray(getattr(space, 'start', 0))
-        return start + rng.integers(0, nvec, (n, *nvec.shape))
+        u = u.reshape(n, *nvec.shape)
+        return start + np.minimum((u * nvec).astype(np.int64), nvec - 1)
     dtype = np.dtype(space.dtype)
-    shape = (n, *space.shape)
+    u = u.reshape(n, *space.shape)
+    low = np.asarray(space.low, np.float64)
+    high = np.asarray(space.high, np.float64)
     if dtype.kind in 'iu':
-        return rng.integers(space.low, space.high, shape, endpoint=True)
-    return rng.uniform(space.low, space.high, shape).astype(dtype)
+        k = np.floor(u * (high - low + 1))
+        return np.minimum(low + k, high).astype(dtype)
+    return (low + u * (high - low)).astype(dtype)
+
+
+_GOLDEN = np.uint64(0x9E3779B97F4A7C15)
+
+
+def _mix(x: np.ndarray) -> np.ndarray:
+    """The splitmix64 finalizer of uint64 values."""
+    x = x ^ (x >> np.uint64(30))
+    x = x * np.uint64(0xBF58476D1CE4E5B9)
+    x = x ^ (x >> np.uint64(27))
+    x = x * np.uint64(0x94D049BB133111EB)
+    return x ^ (x >> np.uint64(31))
+
+
+def seeded_bits(seeds, tag: int, count: int) -> np.ndarray:
+    """``(n, count)`` uint64 hash values of ``(seed, tag, k)``.
+
+    The value of a row depends only on its seed, ``tag`` and ``k``, so
+    the same seed gives the same values in any batch.
+    """
+    seeds = np.asarray(seeds, np.int64).astype(np.uint64)
+    key = _mix(_mix(seeds + _GOLDEN) ^ np.uint64(tag & (2**64 - 1)))
+    k = np.arange(1, count + 1, dtype=np.uint64)
+    return _mix(key[:, None] + k[None] * _GOLDEN)
+
+
+def seeded_uniforms(seeds, tag: int, count: int) -> np.ndarray:
+    """``(n, count)`` uniforms in [0, 1) of ``(seed, tag, k)``."""
+    bits = seeded_bits(seeds, tag, count) >> np.uint64(11)
+    return bits.astype(np.float64) * 2.0**-53
 
 
 def _contains(space, values: np.ndarray) -> bool:
@@ -435,20 +479,17 @@ class VariationMap:
     def _sample(self, name, space, idx, seeds, given) -> np.ndarray:
         """Draws of one held leaf for the rows ``idx``.
 
-        A row with a seed draws from a generator of its seed and the leaf
-        name, so the same seed gives the same value; the other rows draw
-        from the pool's generator.
+        A row with a seed draws from a hash of its seed and the leaf name,
+        so the same seed gives the same value; the other rows draw from
+        the pool's generator.
         """
+        size = _size(space)
+        u = np.empty((len(idx), size))
+        seeded = given[idx]
+        u[~seeded] = self._rng.random((int((~seeded).sum()), size))
         tag = zlib.crc32(name.encode())
-        shape, dtype = _value_shape(space), _value_dtype(space)
-        out = np.empty((len(idx), *shape), dtype)
-        free = ~given[idx]
-        if free.any():
-            out[free] = _draw(space, self._rng, int(free.sum()))
-        for j in np.flatnonzero(~free):
-            rng = np.random.default_rng((int(seeds[idx[j]]), tag))
-            out[j] = _draw(space, rng, 1)[0]
-        return out
+        u[seeded] = seeded_uniforms(seeds[idx[seeded]], tag, size)
+        return _from_uniform(space, u)
 
     def commit(self, pending: Mapping[str, np.ndarray]) -> None:
         """Keep the held values of a reset that succeeded."""
@@ -658,14 +699,6 @@ class Adapter:
         self.pool = pool
         self.variation.bind(pool.env, pool._rng)
 
-    def names(self) -> dict[str, Any]:
-        """State router names besides the State fields and the leaves.
-
-        A string is a dotted alias, a callable takes the router and returns
-        a ``(num_envs, ...)`` value, and any other value is a constant.
-        """
-        return dict(self.record.names)
-
     def reset_options(self, options: dict, rows: np.ndarray) -> dict:
         """stable-envs reset options of the SWM ``options``.
 
@@ -680,7 +713,17 @@ class Adapter:
         return options
 
     def after_reset(self, state, options: Mapping, rows: np.ndarray):
-        """The State after a reset; it can change the reset rows."""
+        """The State after a reset; it can change the reset rows.
+
+        If the returned State is not ``state``, the pool writes its
+        ``rows`` into the env with ``env.set_state``, so the frames and the
+        next step start from it.
+
+        Args:
+            state: The State that ``env.reset`` returned.
+            options: The SWM reset options.
+            rows: ``(num_envs,)`` bool mask of the envs that reset.
+        """
         return state
 
     def columns(
@@ -700,7 +743,8 @@ class Adapter:
             out: The stable-envs step output, or None after a reset.
             source: Returns ``env.source_info`` of the current State; the
                 pool computes it once per State.
-            rows: Indices of the envs that this reset or step updates.
+            rows: ``(num_envs,)`` bool mask of the envs that this reset or
+                step updates.
         """
         names = (*self.record.observation, *self.record.info)
         cols = {}
@@ -756,7 +800,10 @@ class Record:
             give a dict observation.
         info: Other info columns from the state.
         names: State router names that are not State fields or variation
-            leaves (see :meth:`Adapter.names`).
+            leaves. A string is a dotted alias, a callable takes the router
+            and returns a ``(num_envs, ...)`` value, and any other value is
+            a constant. ``Adapter.configure`` can return a record with other
+            names.
         goal: Whether the ``goal`` info column holds the goal frame.
         render_size: Size of the frames that the SWM env drew.
         action_dtype: dtype of a continuous action space, or None for the

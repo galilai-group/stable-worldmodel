@@ -125,7 +125,11 @@ def test_cuda_opt_in(env_id):
     world = swm.World(env_id, num_envs=4, image_shape=(32, 32), device='cuda')
     assert world.envs.env.device.type == 'cuda'
     world.set_policy(RandomPolicy(seed=0))
-    world.reset(seed=0)
+    world.reset(seed=0, options={'variation': ['all']})
+    state = world.envs.state
+    for name in world.envs.variation_values():
+        assert state[name].device.type == 'cuda', name
+    world.envs.reset(seed=[None, 5, None, None], mask=[0, 1, 0, 0])
     for _ in range(3):
         world.infos = world.envs.step(world.policy.get_action(world.infos))[-1]
     assert world.infos['pixels'].shape == (4, 1, 32, 32, 3)
@@ -544,3 +548,122 @@ def test_native_groups_and_update_state():
     finally:
         del RECORDS[DUMMY]
         gym.registry.pop(DUMMY)
+
+
+# The pool writes the State of after_reset and update_state into the env.
+
+
+class _MovingAdapter(Adapter):
+    """Moves the agent of the reset rows to (50, 60) and does not write
+    the State into the env."""
+
+    def after_reset(self, state, options, rows):
+        import stable_envs as snv
+
+        state = state.clone()
+        position = snv.get_field(state, 'agent/position').clone()
+        position[torch.as_tensor(rows)] = torch.tensor([50.0, 60.0])
+        snv.set_field(state, 'agent/position', position)
+        return state
+
+    def columns(self, state, out, source, rows):
+        assert rows.dtype == bool and rows.shape == (self.pool.num_envs,)
+        return super().columns(state, out, source, rows)
+
+
+def test_pool_writes_the_after_reset_state(dummy):
+    from dataclasses import replace
+
+    RECORDS[dummy] = replace(TWO_ROOM, adapter=_MovingAdapter)
+    pool = SnvPool(dummy, num_envs=2, image_shape=(224, 224))
+    _, infos = pool.reset(seed=0)
+    live = pool.env.get_state()
+    import stable_envs as snv
+
+    np.testing.assert_array_equal(
+        snv.get_field(live, 'agent/position').numpy(), [[50, 60], [50, 60]]
+    )
+    np.testing.assert_array_equal(
+        infos['pixels'][:, 0], pool.env.render(live).numpy()
+    )
+    _, _, _, _, infos = pool.step(np.zeros((2, 2), np.float32))
+    np.testing.assert_array_equal(infos['state'][:, 0], [[50, 60], [50, 60]])
+    pool.close()
+
+
+@pytest.mark.parametrize('snap', [False, True])
+def test_update_state_writes_the_env_and_snaps_on_request(snap):
+    import stable_envs as snv
+
+    pool = SnvPool('swm/TwoRoom-v1', num_envs=2, image_shape=(8, 8))
+    _, infos = pool.reset(seed=0, options={'variation': ['target.position']})
+    start = infos['variation.target.position'][:, 0].copy()
+    state = pool.env.get_state().clone()
+    target = snv.get_field(state, 'target/position').clone()
+    target[1] = torch.tensor([30.0, 40.0])
+    snv.set_field(state, 'target/position', target)
+    pool.update_state(state, rows=np.array([False, True]), snap=snap)
+    live = snv.get_field(pool.env.get_state(), 'target/position')
+    np.testing.assert_array_equal(live[1].numpy(), [30, 40])
+    column = pool._infos['variation.target.position'][:, 0]
+    np.testing.assert_array_equal(column[0], start[0])
+    np.testing.assert_array_equal(column[1], [30, 40] if snap else start[1])
+    pool.close()
+
+
+# Seeded resets reseed the SWM generator.
+
+
+def test_unseeded_resets_follow_an_earlier_seed(dummy):
+    def run():
+        pool = SnvPool(dummy, num_envs=2)
+        names = {'variation': ['visual', 'agent.position']}
+        pool.reset(seed=3, options=names)
+        out = []
+        for _ in range(2):
+            _, infos = pool.reset(options=names)
+            values = pool.variation_values()
+            out.append(
+                (
+                    infos['id'][:, 0].copy(),
+                    values['visual.tint'].copy(),
+                    values['agent.position'].copy(),
+                )
+            )
+        pool.close()
+        return out
+
+    first, second = run(), run()
+    for a, b in zip(first, second, strict=True):
+        for x, y in zip(a, b, strict=True):
+            np.testing.assert_array_equal(x, y)
+    assert not np.array_equal(first[0][1], first[1][1])
+
+
+# Reset leaves read the State, not the variation of the last episode.
+
+
+class _MissingReadAdapter(Adapter):
+    def make_variation(self):
+        from stable_worldmodel.envs.snv import VariationMap
+
+        return Native() | VariationMap(
+            {
+                'agent.ghost': Leaf(
+                    space=swm_spaces.Box(
+                        low=0.0, high=1.0, shape=(2,), dtype=np.float32
+                    ),
+                    read='agent.ghost_position',
+                )
+            }
+        )
+
+
+def test_reset_leaf_read_of_a_missing_name_raises(dummy):
+    from dataclasses import replace
+
+    RECORDS[dummy] = replace(TWO_ROOM, adapter=_MissingReadAdapter)
+    pool = SnvPool(dummy, num_envs=1)
+    with pytest.raises(KeyError, match='ghost_position'):
+        pool.reset(seed=0)
+    pool.close()

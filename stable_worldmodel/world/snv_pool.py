@@ -9,7 +9,9 @@ still works for one release and reads ``pool.state[i]``.
 
 The pool holds the parts that every id shares: the device, seeds and rows,
 one ``source_info`` per State, one host transfer per reset or step, frames
-and ``render_time``, and the info buffers. The :class:`Adapter` of the id
+and ``render_time``, and the info buffers. It also writes into the env the
+State that an adapter returns from ``after_reset``, and the State that
+:meth:`SnvPool.update_state` takes. The :class:`Adapter` of the id
 holds the rest (see :mod:`stable_worldmodel.envs.snv.core`).
 """
 
@@ -26,13 +28,14 @@ import torch
 from typing_extensions import deprecated
 
 from stable_worldmodel.envs.snv import RECORDS
-from stable_worldmodel.envs.snv.core import Adapter, Record
+from stable_worldmodel.envs.snv.core import Adapter, Record, seeded_bits
 from stable_worldmodel.wrapper.default import _resolve_resample
 
 # PIL resample constant -> torchvision mode. PIL's NEAREST picks the pixel
 # that torchvision's 'nearest-exact' picks.
 _INTERPOLATION = {0: 'nearest-exact', 2: 'bilinear', 3: 'bicubic'}
 _ID_TAG = 0x1D
+_RNG_TAG = 0x5EED
 
 
 def _numpy(value, batch: int) -> np.ndarray:
@@ -77,10 +80,11 @@ def _to_host(values: Mapping[str, Any], batch: int) -> dict[str, Any]:
 class StateRouter:
     """Read-only view of the state of every env at this step.
 
-    A name is read, in this order, from the names of the id's adapter, from
+    A name is read, in this order, from the record names of the id, from
     the State fields (a chain of names reads the one field whose name ends
-    with it, as ``stable_envs.Fields`` does), from the variation leaves,
-    and as ``source_info.<key>`` from ``env.source_info``.
+    with it, as ``stable_envs.Fields`` does), from the variation leaves of
+    the episode, and as ``source_info.<key>`` from ``env.source_info``.
+    Every value is on the env device.
     ``state.agent.position`` is a ``(num_envs, ...)`` tensor and
     ``state[i]`` is env ``i``, with NumPy values. ``state['a.b']`` reads
     the chain ``a.b``.
@@ -164,7 +168,7 @@ class StateRouter:
         except ValueError as error:
             ambiguous = error
         if dotted in self._variation:
-            return torch.as_tensor(self._variation[dotted])
+            return self._variation[dotted]
         if chain[0] == 'source_info' and self._source is not None:
             if len(chain) == 1:
                 return StateRouter(
@@ -493,6 +497,7 @@ class SnvPool:
         self._state = None
         self._source = None
         self._snapshot: dict[str, np.ndarray] = {}
+        self._device_snapshot: dict[str, torch.Tensor] = {}
         self._columns: tuple[str, ...] = ()
         self._router: StateRouter | None = None
         self._infos: dict[str, Any] | None = None
@@ -500,7 +505,7 @@ class SnvPool:
         install = self.adapter.variation.set_init_value(config.init_value)
         if install:
             self.env.set_variation(install)
-        self._names = self.adapter.names()
+        self._names = dict(self.record.names)
         self.single_action_space = self._action_space()
         self.action_space = gym.vector.utils.batch_space(
             self.single_action_space, num_envs
@@ -557,7 +562,7 @@ class SnvPool:
             self._router = StateRouter(
                 snv.Fields(self._state),
                 self._names,
-                self._snapshot,
+                self._device_snapshot,
                 self.source_info,
             )
         return self._router
@@ -592,7 +597,9 @@ class SnvPool:
         """Reset envs and return the stacked info dict.
 
         A reset env with a seed starts the episode that this seed starts in
-        a full reset.
+        a full reset. A seeded reset also reseeds the pool's generator, so
+        the SWM-drawn values and ids of later unseeded resets follow from
+        the seed, as the stable-envs leaves do.
 
         Args:
             seed: Base int (env ``i`` gets ``seed + i``), one seed or None
@@ -605,6 +612,8 @@ class SnvPool:
         """
         rows = self._rows(mask)
         values, given = self._seeds(seed)
+        if (rows & given).any():
+            self._reseed(values[rows & given])
         options = stack_options(options, rows)
         watch = options.get('variation')
         snv_options = self.adapter.reset_options(dict(options), rows)
@@ -622,18 +631,20 @@ class SnvPool:
                 seed=list(picked), options=snv_options or None, rows=rows
             )
         self._set_state(state)
-        state = self.adapter.after_reset(state, options, rows)
-        self._set_state(state)
+        changed = self.adapter.after_reset(state, options, rows)
+        if changed is not state:
+            self.env.set_state(changed, rows=rows)
+            self._set_state(self.env.get_state())
         self.adapter.variation.commit(pending)
         self.seeds[rows & given] = values[rows & given]
         if watch is not None:
             self._watch = self.adapter.variation.expand(watch)
         idx = np.flatnonzero(rows)
-        self._snap(idx)
+        snap = self._read_variation(rows)
         self._steps[idx] = 0
         self._ids[idx] = self._new_ids(idx, values, given)
         b = self.num_envs
-        cols, images = self._gather(idx, None)
+        cols, images = self._gather(rows, None, snap=snap)
         self._store(
             idx,
             cols,
@@ -680,7 +691,7 @@ class SnvPool:
         idx = np.flatnonzero(rows)
         flags = ('reward', 'terminated', 'truncated')
         cols, images = self._gather(
-            idx, out, {k: out[k] for k in flags if k in keys}
+            rows, out, {k: out[k] for k in flags if k in keys}
         )
         reward = cols.pop('reward', np.zeros(b)).astype(np.float64)
         terminated = cols.pop('terminated', np.zeros(b, bool)).astype(bool)
@@ -708,26 +719,34 @@ class SnvPool:
             self._infos,
         )
 
-    def update_state(self, state, rows=None) -> dict[str, np.ndarray]:
-        """Take a State that changed between steps and update the info.
+    def update_state(
+        self, state, rows=None, snap: bool = False
+    ) -> dict[str, np.ndarray]:
+        """Write a State that changed between steps and update the info.
 
         For a change that an adapter makes outside reset and step, such as
-        a new target mid-episode. The env columns, frames and ``goal`` of
-        ``rows`` are drawn again; the other columns keep their values.
+        a new target mid-episode. The pool writes ``rows`` of ``state`` into
+        the env with ``env.set_state``. The env columns, frames and ``goal``
+        of ``rows`` are drawn again; the other columns keep their values.
 
         Args:
             state: The new State of every env.
             rows: ``(num_envs,)`` bool mask of the changed envs, or None
                 for every env.
+            snap: Whether the variation columns of ``rows`` take the
+                variation of the new State, such as a new target position.
+                If False, they keep the values of the episode start.
 
         Returns:
             ``{column: (num_envs, ...) array}`` of the env columns.
         """
-        self._set_state(state)
-        idx = np.flatnonzero(self._rows(rows))
-        cols, images = self._gather(idx, None)
+        mask = self._rows(rows)
+        self.env.set_state(state, rows=mask)
+        self._set_state(self.env.get_state())
+        values = self._read_variation(mask) if snap else None
+        cols, images = self._gather(mask, None, snap=values)
         env_cols = {k: cols[k] for k in self._columns}
-        self._store(idx, cols, images)
+        self._store(np.flatnonzero(mask), cols, images)
         return env_cols
 
     def get_episode_data(self, index: int) -> dict | None:
@@ -770,16 +789,23 @@ class SnvPool:
     def _new_ids(self, idx, seeds, given) -> np.ndarray:
         """Episode ids of the rows ``idx``; a seeded row's id follows from
         its seed."""
-        top = np.iinfo(np.int64).max
         out = np.empty(len(idx), np.int64)
-        for j, i in enumerate(idx):
-            rng = (
-                np.random.default_rng((int(seeds[i]), _ID_TAG))
-                if given[i]
-                else self._rng
-            )
-            out[j] = rng.integers(0, top)
+        seeded = given[idx]
+        free = int((~seeded).sum())
+        out[~seeded] = self._rng.integers(0, np.iinfo(np.int64).max, free)
+        bits = seeded_bits(seeds[idx[seeded]], _ID_TAG, 1)[:, 0]
+        out[seeded] = (bits >> np.uint64(1)).astype(np.int64)
         return out
+
+    def _reseed(self, seeds: np.ndarray) -> None:
+        """Restart the pool's generator from the seeds of a reset.
+
+        The generator object stays the same, as the variation map holds
+        it too.
+        """
+        entropy = [int(v) % 2**64 for v in seeds] + [_RNG_TAG]
+        fresh = np.random.default_rng(np.random.SeedSequence(entropy))
+        self._rng.bit_generator.state = fresh.bit_generator.state
 
     def _set_state(self, state):
         self._state = state
@@ -787,24 +813,48 @@ class SnvPool:
         self._source = None
         self.__dict__.pop('_frame_cache', None)
 
-    def _snap(self, idx):
-        """Keep the variation of the reset rows: it holds for the episode."""
+    def _read_variation(self, rows) -> dict[str, Any]:
+        """Read the variation of ``rows``: it holds for the episode.
+
+        The device copy, which the state router reads, takes the rows at
+        once. The returned values move to the host with the columns.
+
+        A leaf whose ``read`` is a name reads the State fields and the
+        record names only, not the variation of the last episode.
+        """
+        import stable_envs as snv
+
         variation = self.adapter.variation
-        values = _to_host(
-            variation.read(self.state, self.env.get_variation()),
-            self.num_envs,
+        router = StateRouter(
+            snv.Fields(self._state), self._names, {}, self.source_info
         )
+        values = variation.read(router, self.env.get_variation())
+        pick = torch.as_tensor(np.flatnonzero(rows), device=self.device)
         for name, value in values.items():
             space = variation.leaf_space(name)
-            dtype = np.int64 if hasattr(space, 'n') else space.dtype
-            value = value.astype(dtype).reshape(
-                self.num_envs, *(() if hasattr(space, 'n') else space.shape)
-            )
+            discrete = hasattr(space, 'n')
+            dtype = np.dtype(np.int64 if discrete else space.dtype)
+            shape = (self.num_envs, *(() if discrete else space.shape))
+            if not torch.is_tensor(value):
+                value = np.asarray(value).astype(dtype, copy=False)
+            value = torch.as_tensor(value, device=self.device)
+            value = value.to(torch.from_numpy(np.empty(0, dtype)).dtype)
+            value = value.reshape(shape)
+            values[name] = value
+            if name not in self._device_snapshot:
+                self._device_snapshot[name] = value.clone()
+            else:
+                self._device_snapshot[name][pick] = value[pick]
+        self._router = None
+        return values
+
+    def _write_snapshot(self, rows, values: Mapping[str, np.ndarray]):
+        """Keep the host values of ``rows`` from :meth:`_read_variation`."""
+        for name, value in values.items():
             if name not in self._snapshot:
                 self._snapshot[name] = value.copy()
             else:
-                self._snapshot[name][idx] = value[idx]
-        self._router = None
+                self._snapshot[name][rows] = value[rows]
 
     def _render(self, idx, goal=False) -> torch.Tensor:
         """``(n, H, W, 3)`` frames of the rows ``idx`` at the drawn size.
@@ -822,8 +872,14 @@ class SnvPool:
         if self._subset_variation:
             try:
                 return self.env.render(state, variation=rows)
-            except (TypeError, ValueError, NotImplementedError):
+            except TypeError:
                 self._subset_variation = False
+                warnings.warn(
+                    f'{self.cls} does not render a State with the '
+                    'variation of its rows, so partial resets draw with '
+                    'the variation of every env',
+                    stacklevel=3,
+                )
         return self.env.render(state)
 
     def frames(self, idx) -> torch.Tensor:
@@ -837,6 +893,8 @@ class SnvPool:
         if cache is None or cache[0] != key:
             start = time.perf_counter()
             frames = self._render(idx)
+            if self.device.type == 'cuda':
+                torch.cuda.synchronize(self.device)
             cache = (key, frames, time.perf_counter() - start)
             self._frame_cache = cache
         return cache[1], cache[2]
@@ -894,26 +952,37 @@ class SnvPool:
             ]
         )
 
-    def _gather(self, idx, out, extra=None) -> tuple[dict, dict]:
+    def _gather(self, rows, out, extra=None, snap=None) -> tuple[dict, dict]:
         """Info columns and frames of this reset or step, on the host.
 
-        Every device value, ``extra`` included, moves in one transfer.
+        Every device value, ``extra`` and the variation ``snap`` of a reset
+        included, moves in one transfer.
         """
         b = self.num_envs
-        cols = self.adapter.columns(self.state, out, self.source_info, idx)
+        idx = np.flatnonzero(rows)
+        cols = self.adapter.columns(self.state, out, self.source_info, rows)
         self._columns = tuple(cols)
         if self._wants_frames and self.image_shape is None:
             self._drawn(idx)
         images, elapsed = self._images(idx, reset=out is None)
-        for key in self._watch:
-            cols[f'variation.{key}'] = self._snapshot[key]
         cols.update(extra or {})
         raw = {k: v for k, v in images.items() if not self._transforms[k]}
         moved = _to_host(
-            {**cols, **{f'image:{k}': v for k, v in raw.items()}}, b
+            {
+                **cols,
+                **{f'image:{k}': v for k, v in raw.items()},
+                **{f'snap:{k}': v for k, v in (snap or {}).items()},
+            },
+            b,
         )
         for k in raw:
             images[k] = moved.pop(f'image:{k}')
+        if snap:
+            self._write_snapshot(
+                rows, {k: moved.pop(f'snap:{k}') for k in snap}
+            )
+        for key in self._watch:
+            moved[f'variation.{key}'] = self._snapshot[key]
         if elapsed is not None:
             seconds = np.zeros(b)
             if self._infos is not None and 'render_time' in self._infos:
