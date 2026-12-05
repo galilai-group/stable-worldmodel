@@ -466,12 +466,13 @@ LOOK = {
 
 @pytest.mark.parametrize(
     ('env_id', 'kwargs', 'look', 'bound'),
+    # Measured maxima: 2.45, 0.55, 2.45, 2.91 and 3.04.
     [
-        ('swm/OGBCube-v0', {}, {}, 4.0),
-        ('swm/OGBCube-v0', {'ob_type': 'pixels'}, {}, 1.5),
-        ('swm/OGBCube-v0', {}, LOOK, 6.0),
-        ('swm/OGBScene-v0', {}, {}, 6.0),
-        ('swm/OGBMaze-v0', {'add_noise_to_goal': False}, {}, 5.0),
+        ('swm/OGBCube-v0', {}, {}, 3.5),
+        ('swm/OGBCube-v0', {'ob_type': 'pixels'}, {}, 1.0),
+        ('swm/OGBCube-v0', {}, LOOK, 3.5),
+        ('swm/OGBScene-v0', {}, {}, 4.0),
+        ('swm/OGBMaze-v0', {'add_noise_to_goal': False}, {}, 4.5),
     ],
     ids=['Cube', 'Cube-pixels', 'Cube-look', 'Scene', 'PointMaze'],
 )
@@ -512,16 +513,26 @@ def test_frames_against_the_old_env(env_id, kwargs, look, bound):
 
 
 def test_goal_frame_against_the_old_env():
-    """stable-envs draws the pixel goal (``target``) at the stored goal
-    State; the old env drew it after two random steps from the goal, with
-    the arm hidden."""
+    """The pixel goal (``target``) against the old renderer at the goal
+    scene of the State. Both envs take the goal observation after two
+    random steps from the goal, but the old env samples these steps from
+    its unseeded action space, so its goal arm pose changes from run to
+    run, and the old goal frame is not a fixed reference."""
     pool = SnvPool('swm/OGBCube-v0', num_envs=1, ob_type='pixels')
     old = CubeEnv(ob_type='pixels')
     _, infos = pool.reset(seed=0, options={'task_id': 2})
     _, info = old.reset(seed=0, options={'task_id': 2, **OGBENCH_CUBE})
-    assert infos['target'][0, 0].shape == info['target'].shape
-    error = _mse(infos['target'][0, 0], info['target'])
-    assert error < 2.0, error
+    goal = np.asarray(infos['target'][0, 0])
+    assert goal.shape == info['target'].shape
+    state = pool.env.get_state()
+    data = old.unwrapped._data
+    for name in ('qpos', 'mocap_pos', 'mocap_quat'):
+        value = _row(state, f'task/goal_scene/{name}', 0)
+        getattr(data, name)[:] = value.reshape(getattr(data, name).shape)
+    mujoco.mj_forward(old.unwrapped._model, data)
+    # Measured 0.47 (rasterizer against MuJoCo OpenGL).
+    error = _mse(goal, _old_frame(old, goal.shape[0]))
+    assert error < 1.0, error
     pool.close()
     old.close()
 
