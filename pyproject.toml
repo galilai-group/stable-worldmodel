@@ -52,7 +52,7 @@ data = [
 ]
 
 env = [
-    "stable-envs[pusht,navigation] @ git+https://github.com/galilai-group/stable-envs@32255a14b76812e033ffc7b516184361ee18967b",
+    "stable-envs[pusht,navigation,classic] @ git+https://github.com/galilai-group/stable-envs@32255a14b76812e033ffc7b516184361ee18967b",
     "pygame",
     "pymunk",
     "shapely",
