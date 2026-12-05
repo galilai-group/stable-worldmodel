@@ -65,7 +65,7 @@ class PushTWeakPolicy(BasePolicy):
 
     def _positions(self):
         """Agent and block positions ``(n, 2)``, action scale and the
-        quantizer of each env."""
+        quantizer of each env (None for continuous actions)."""
         from stable_worldmodel.world.snv_pool import SnvPool
 
         if isinstance(self.env, SnvPool):

@@ -8,7 +8,7 @@ external_links:
 
 ## Description
 
-The [Gymnasium classic-control envs](https://gymnasium.farama.org/environments/classic_control/) (CartPole, MountainCar, Acrobot, Pendulum), with a `variation_space` so physics constants (gravity, masses, lengths, torques, ...) and rendered colors can be resampled at every reset. They run on [stable-envs](https://github.com/galilai-group/stable-envs), which keeps Gymnasium's dynamics, rewards, time limits and frames and steps all the envs of a `World` as one batch. The constructor arguments of the Gymnasium envs (`sutton_barto_reward`, `g`, `goal_velocity`) and `env_id` (for example `'CartPole-v0'`) still apply.
+Wrappers around the standard [Gymnasium classic-control envs](https://gymnasium.farama.org/environments/classic_control/) (CartPole, MountainCar, Acrobot, Pendulum). Each wrapper exposes a `variation_space` so physics constants (gravity, masses, lengths, torques, ...) and rendered colors can be resampled at every reset.
 
 ```python
 import stable_worldmodel as swm
@@ -37,7 +37,7 @@ world.reset(options={'variation': ['physics.gravity', 'visuals.cart']})
 
 ## Visual Variations
 
-Each `visuals.*` factor sets the color of the parts of the scene that have that color in the upstream render, for example `visuals.cart` sets the cart and the track. stable-envs draws the scene with these colors. Bounds are tightened (light backgrounds, dark outlines, free RGB for accents) so foreground stays readable against background.
+Colors are hardcoded inside the upstream Pygame `render()` calls, so visual factors are applied as a post-render RGB swap on the rendered frame. Each `visuals.*` factor maps a source RGB tuple in the upstream render to a target RGB sampled from the variation space. Bounds are tightened (light backgrounds, dark outlines, free RGB for accents) so foreground stays readable against background.
 
 ---
 
@@ -223,7 +223,7 @@ world = swm.World('swm/PendulumControl-v1', num_envs=4, render_mode='rgb_array')
 
 | Factor | Type | Description |
 |--------|------|-------------|
-| `physics.g` | Box(5.0, 15.0, shape=(1,)) | Gravity (m/s²); the `g` argument sets its default |
+| `physics.g` | Box(5.0, 15.0, shape=(1,)) | Gravity (m/s²) |
 | `physics.m` | Box(0.5, 1.5, shape=(1,)) | Pendulum mass |
 | `physics.l` | Box(0.5, 1.5, shape=(1,)) | Pendulum length |
 | `physics.max_torque` | Box(1.0, 4.0, shape=(1,)) | Torque clip |
@@ -231,7 +231,7 @@ world = swm.World('swm/PendulumControl-v1', num_envs=4, render_mode='rgb_array')
 | `physics.dt` | Box(0.025, 0.1, shape=(1,)) | Integration timestep (s) |
 | `visuals.bg` | Box(0.6, 1.0, shape=(3,)) | Background RGB |
 | `visuals.rod` | Box(0.0, 1.0, shape=(3,)) | Rod RGB |
-| `visuals.hub` | Box(0.0, 0.4, shape=(3,)) | Pivot/hub and torque arrow RGB |
+| `visuals.hub` | Box(0.0, 0.4, shape=(3,)) | Pivot/hub RGB |
 
 > `max_torque` and `max_speed` are read by Gymnasium when constructing `action_space` / `observation_space`. Values resampled after `gym.make` update the physics clipping but not the declared spaces.
 

@@ -48,7 +48,7 @@ def test_info_columns_match_the_gymnasium_path(env_id):
         world.set_policy(RandomPolicy(seed=0))
         world.reset(seed=0)
         world.infos = world.envs.step(world.policy.get_action(world.infos))[-1]
-    old_keys = set(old.infos) - {'render_time'}
+    old_keys = set(old.infos)
     assert set(new.infos) == old_keys
     for key in old_keys:
         if key == 'env_name':
@@ -67,14 +67,16 @@ def _dtype(value):
 
 
 @pytest.mark.parametrize('env_id', IDS)
-def test_gym_make_info_matches_the_old_env(env_id):
-    infos = {}
+@pytest.mark.parametrize('options', [None, {'variation': ['all']}])
+def test_gym_make_info_matches_the_old_env(env_id, options):
+    infos, reset_keys = {}, {}
     for name in (env_id, _old_id(env_id)):
         env = gym.make(name)
-        env.reset(seed=0)
+        reset_keys[name] = set(env.reset(seed=0, options=options)[1])
         infos[name] = env.step(env.action_space.sample())[-1]
         env.close()
     new, old = infos[env_id], infos[_old_id(env_id)]
+    assert reset_keys[env_id] == reset_keys[_old_id(env_id)]
     assert set(new) == set(old)
     for key, value in old.items():
         assert type(new[key]) is type(value) or (
@@ -110,7 +112,7 @@ def _resized(frames, shape):
 
 def test_native_render_draws_frames_at_the_image_shape():
     pool = SnvPool(
-        'swm/PushT-v1', num_envs=3, image_shape=(32, 32), native_render=True
+        'swm/PushT-v1', num_envs=3, image_shape=(32, 32), _native_render=True
     )
     _, infos = pool.reset(seed=0)
     assert pool.env.frame_spec.shape == (32, 32, 3)
@@ -157,7 +159,7 @@ def test_non_square_frames_are_resized(native_render):
         'swm/PushT-v1',
         num_envs=2,
         image_shape=(48, 32),
-        native_render=native_render,
+        _native_render=native_render,
     )
     _, infos = pool.reset(seed=0)
     assert infos['pixels'].shape == (2, 1, 48, 32, 3)
@@ -166,16 +168,6 @@ def test_non_square_frames_are_resized(native_render):
         infos['pixels'][:, 0], _resized(pool.env.render(), (48, 32)).numpy()
     )
     pool.close()
-
-
-def test_native_render_needs_a_stable_envs_id():
-    with pytest.raises(ValueError, match='native_render'):
-        swm.World(
-            'swm/SimplePointMaze-v0',
-            num_envs=1,
-            image_shape=(8, 8),
-            native_render=True,
-        )
 
 
 def test_transforms_take_the_batch():
@@ -301,14 +293,6 @@ def test_evaluate_and_dataset_evaluation():
     world.set_policy(TwoRoomExpert(seed=0))
     results = world.evaluate(episodes=4, seed=0)
     assert results['seeds'].tolist() == [0, 1, 2, 3]
-    with pytest.raises(NotImplementedError, match='dataset-driven'):
-        world.evaluate(
-            dataset=object(),
-            episodes_idx=[0, 1],
-            start_steps=[0, 0],
-            goal_offset=1,
-            eval_budget=1,
-        )
     world.close()
 
 
@@ -368,7 +352,7 @@ def test_two_room_samples_variation(names):
     world.set_policy(TwoRoomExpert(seed=0))
     world.reset(seed=0, options={'variation': names})
     values = world.envs.variation_values()
-    leaves = world.envs.env.variation_names
+    leaves = world.envs.variation_space.names()
     watched = [
         k
         for k in leaves
