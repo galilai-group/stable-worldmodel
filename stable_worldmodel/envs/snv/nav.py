@@ -33,9 +33,22 @@ def _distance(s):
     return (s.agent.position - s.target.position).norm(dim=-1).double()
 
 
+def _first(row: dict, *keys):
+    for key in keys:
+        if key in row:
+            return np.asarray(row[key], np.float32)
+    raise KeyError(f'the dataset row has none of the columns {list(keys)}')
+
+
 class TwoRoomAdapter(Adapter):
-    """SWM TwoRoom settings on stable-envs: ``render_target=True`` sets
-    the default of the ``rendering.render_target`` leaf."""
+    """SWM TwoRoom settings on stable-envs.
+
+    ``render_target=True`` sets the default of the
+    ``rendering.render_target`` leaf. A dataset row starts the agent at
+    ``pos_agent`` (or ``proprio``) and puts the target at the goal row's
+    ``goal_pos_agent`` (or ``goal_proprio``), as the ``_set_state`` and
+    ``_set_goal_state`` calls of ``scripts/plan/config/tworoom.yaml`` did.
+    """
 
     def configure(self, kwargs) -> Config:
         kwargs = dict(kwargs)
@@ -44,6 +57,12 @@ class TwoRoomAdapter(Adapter):
             init_value.setdefault('rendering.render_target', 1)
             kwargs['init_value'] = init_value
         return super().configure(kwargs)
+
+    def dataset_options(self, init_row, goal_row):
+        return {
+            'state': _first(init_row, 'pos_agent', 'proprio'),
+            'target_state': _first(goal_row, 'goal_pos_agent', 'goal_proprio'),
+        }
 
 
 TWO_ROOM = Record(

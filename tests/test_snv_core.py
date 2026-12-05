@@ -19,7 +19,7 @@ from stable_worldmodel.envs.snv import (
     SwmHeld,
 )
 from stable_worldmodel.envs.snv.nav import TWO_ROOM
-from stable_worldmodel.policy import RandomPolicy
+from stable_worldmodel.policy import RandomPolicy, TwoRoomExpert
 from stable_worldmodel.world import SnvPool
 from stable_worldmodel.world.snv_pool import stack_options
 
@@ -406,6 +406,33 @@ class _Dataset:
                 }
             )
         return out
+
+
+def test_dataset_evaluation_starts_from_the_dataset():
+    world = swm.World(
+        'swm/TwoRoom-v1', num_envs=2, image_shape=(16, 16), max_episode_steps=4
+    )
+    world.set_policy(TwoRoomExpert(seed=0))
+    seen = {}
+    reset = world.reset
+
+    def spy(seed=None, options=None):
+        reset(seed=seed, options=options)
+        seen['state'] = world.infos['state'][:, 0].copy()
+        seen['goal'] = world.infos['goal_state'][:, 0].copy()
+
+    world.reset = spy
+    results = world.evaluate(
+        dataset=_Dataset(),
+        episodes_idx=[0, 1],
+        start_steps=[0, 0],
+        goal_offset=2,
+        eval_budget=2,
+    )
+    np.testing.assert_allclose(seen['state'], [[40.0, 60.0], [50.0, 60.0]])
+    np.testing.assert_allclose(seen['goal'], [[42.0, 60.0], [52.0, 60.0]])
+    assert results['episode_successes'].shape == (2,)
+    world.close()
 
 
 def test_dataset_evaluation_of_an_unmapped_id_raises(dummy):
