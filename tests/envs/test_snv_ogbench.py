@@ -728,7 +728,9 @@ def test_unmapped_cube_leaves_are_refused(env_id):
         SnvPool(env_id, num_envs=1, init_value={name: [[0.4, 0.1]]})
     for names in (['all'], ['cube']):
         world.reset(seed=0, options={'variation': names})
-        assert not any(f'variation.{k}' in world.infos for k in UNMAPPED_LEAVES)
+        assert not any(
+            f'variation.{k}' in world.infos for k in UNMAPPED_LEAVES
+        )
     world.reset(seed=1)
     np.testing.assert_allclose(
         world.envs.variation_values()[name], [leaf.init_value] * 2
