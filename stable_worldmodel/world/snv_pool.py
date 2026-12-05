@@ -304,8 +304,21 @@ class SnvPool:
                 size = image_shape[0]
             kwargs.setdefault('size', size)
         self.env = snv.make(self.record.cls, num_envs=num_envs, **kwargs)
+        self._reset_leaves = {
+            leaf.path: np.dtype(leaf.dtype) for leaf in self.env.reset_leaves
+        }
+        self._reset_defaults = {
+            k: v for k, v in variation.items() if k in self._reset_leaves
+        }
+        variation = {
+            k: v for k, v in variation.items() if k not in self._reset_leaves
+        }
         if variation:
             self.env.set_variation(variation)
+        self._names = {
+            **self.record.names,
+            **{k: getattr(self.env, k) for k in self.record.settings},
+        }
         self.image_shape = image_shape
         self.max_episode_steps = max_episode_steps
         self._resample = _resolve_resample(image_resample)
@@ -366,7 +379,7 @@ class SnvPool:
             import stable_envs as snv
 
             self._router = StateRouter(
-                snv.Fields(self._state), self.record.names, self._variation
+                snv.Fields(self._state), self._names, self._variation
             )
         return self._router
 
@@ -414,6 +427,8 @@ class SnvPool:
                     'options for every env'
                 )
             options = options[0]
+        if self._reset_defaults:
+            options = self._with_reset_defaults(options)
         rows = self._rows(mask)
         values, given = self._seeds(seed)
         if mask is None and not isinstance(seed, list | tuple | np.ndarray):
@@ -544,12 +559,40 @@ class SnvPool:
         given = np.not_equal(seeds, None)
         return np.where(given, seeds, 0).astype(np.int64), given
 
+    def _with_reset_defaults(self, options: dict | None) -> dict:
+        """``options`` with the ``init_value`` of the reset leaves that the
+        reset does not sample, as ``variation_values``."""
+        options = dict(options or {})
+        names = options.get('variation')
+        if names is None:
+            sampled = {
+                leaf.path for leaf in self.env.reset_leaves if leaf.sampled
+            }
+        else:
+            sampled = {
+                p
+                for p in self._reset_leaves
+                if 'all' in names or p in names or p.split('.')[0] in names
+            }
+        values = {
+            k: v for k, v in self._reset_defaults.items() if k not in sampled
+        }
+        if values:
+            values.update(options.get('variation_values') or {})
+            options['variation_values'] = values
+        return options
+
     def _watched(self, names) -> list[str]:
         """Info names of the ``variation`` reset option.
 
-        ``'all'`` and a group such as ``'door'`` name their leaves.
+        ``'all'`` and a group such as ``'door'`` name their leaves, with
+        the reset leaves such as ``agent.position``.
         """
-        leaves = list(self.env.variation_names)
+        leaves = [
+            k
+            for k in (*self._reset_leaves, *self.env.variation_names)
+            if k not in self.record.extra_leaves
+        ]
         out = []
         for name in names:
             if name == 'all':
@@ -570,6 +613,7 @@ class SnvPool:
         out = {}
         for path, offset, width in self.env.variation_space.flat_layout():
             shape, dtype = self._leaves[path]
+            shape = self.record.leaf_shapes.get(path, shape)
             leaf = values[:, offset : offset + width]
             torch_dtype = torch.from_numpy(np.empty(0, dtype)).dtype
             out[path] = leaf.reshape(-1, *shape).to(torch_dtype)
@@ -635,7 +679,10 @@ class SnvPool:
             values = self.variation_values()
             for key in self._watch:
                 value = values[key] if key in values else state[key]
-                cols[f'variation.{key}'] = _numpy(value, b)
+                value = _numpy(value, b)
+                if key in self._reset_leaves:
+                    value = value.astype(self._reset_leaves[key])
+                cols[f'variation.{key}'] = value
         return cols
 
     def _write(self, idx, images, full=False, **values):
@@ -654,7 +701,9 @@ class SnvPool:
                     infos[k] = torch.empty((b, 1, *v.shape[1:]), dtype=v.dtype)
                 else:
                     infos[k] = np.empty((b, 1, *v.shape[1:]), v.dtype)
-            infos['env_name'] = [[self.record.env_name] for _ in range(b)]
+            if self.record.env_name is not None:
+                name = self.record.env_name
+                infos['env_name'] = [[name] for _ in range(b)]
             self._infos = infos
         for k, v in cols.items():
             if k in self._infos:

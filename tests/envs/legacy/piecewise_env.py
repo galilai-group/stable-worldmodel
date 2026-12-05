@@ -1,13 +1,5 @@
-"""
-Piecewise Navigation Environment.
-
-Like TwoRoomEnv but without any central wall — agent navigates a single
-open room bounded only by the 4 border walls.
-
-The room is virtually divided into a grid_n × grid_n grid of zones.
-Each zone applies an additive bias to the agent's motion.
-An optional rendering mode colors each zone with a distinct background.
-"""
+"""The SWM Piecewise env before it ran on stable-envs; tests compare
+with it."""
 
 from __future__ import annotations
 

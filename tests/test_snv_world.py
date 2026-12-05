@@ -145,7 +145,7 @@ def test_non_square_frames_are_resized(native_render):
 def test_native_render_needs_a_stable_envs_id():
     with pytest.raises(ValueError, match='native_render'):
         swm.World(
-            'swm/SimplePointMaze-v0',
+            'swm/PendulumControl-v1',
             num_envs=1,
             image_shape=(8, 8),
             native_render=True,

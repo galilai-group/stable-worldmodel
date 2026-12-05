@@ -22,7 +22,8 @@ class Record:
 
     Attributes:
         cls: stable-envs class name, as ``stable_envs.make`` takes it.
-        env_name: Value of the ``env_name`` info column.
+        env_name: Value of the ``env_name`` info column, or None if the
+            SWM env has no such column.
         observation_space: Space of the observation of one env.
         observation: State names that make the observation, in order. One
             name ``'observation'`` gives an array observation; other names
@@ -38,13 +39,20 @@ class Record:
         renames: SWM constructor arguments that stable-envs takes with
             another name.
         variation: SWM constructor arguments that set a variation leaf of
-            the stable-envs environment, as ``{argument: leaf}``.
+            the stable-envs environment, as ``{argument: (leaf, default)}``.
+            An argument at its SWM default leaves the leaf as it is.
+        settings: Attributes of the stable-envs environment that are also
+            state names, such as constructor settings.
+        leaf_shapes: SWM shape of the variation leaves whose stable-envs
+            shape is different.
+        extra_leaves: stable-envs variation leaves that the SWM env does not
+            have; ``['all']`` does not record them.
         render_size: Frame size that the SWM env drew before ``World``
             resized the frames.
     """
 
     cls: str
-    env_name: str
+    env_name: str | None
     observation_space: gym.Space
     observation: tuple[str, ...]
     info: tuple[str, ...] = ()
@@ -52,11 +60,17 @@ class Record:
     source_info: bool = False
     goal: bool = False
     renames: dict[str, str] = field(default_factory=dict)
-    variation: dict[str, str] = field(default_factory=dict)
+    variation: dict[str, tuple[str, Any]] = field(default_factory=dict)
+    settings: tuple[str, ...] = ()
+    leaf_shapes: dict[str, tuple[int, ...]] = field(default_factory=dict)
+    extra_leaves: frozenset[str] = frozenset()
     render_size: int = 224
 
     def make_kwargs(self, kwargs: dict) -> tuple[dict, dict]:
         """Split SWM ``kwargs`` for stable-envs.
+
+        ``init_value``, a ``{leaf: value}`` dict, sets the default of
+        these leaves.
 
         Returns:
             The constructor arguments, and the ``{leaf: value}`` variation
@@ -65,15 +79,19 @@ class Record:
         Raises:
             NotImplementedError: If ``render_mode`` is not ``'rgb_array'``.
         """
-        out, variation = {}, {}
+        out, variation = {}, dict(kwargs.get('init_value') or {})
         for key, value in kwargs.items():
             if key == 'render_mode':
                 if value not in (None, 'rgb_array'):
                     raise NotImplementedError(
                         f'{self.cls} on stable-envs renders only rgb_array'
                     )
+            elif key == 'init_value':
+                continue
             elif key in self.variation:
-                variation[self.variation[key]] = int(value)
+                leaf, default = self.variation[key]
+                if value != default:
+                    variation[leaf] = int(value)
             else:
                 out[self.renames.get(key, key)] = value
         return out, variation
@@ -162,7 +180,52 @@ RECORDS: dict[str, Record] = {
             'distance_to_target': _distance,
             'wall_pos': 112.0,
         },
-        variation={'render_target': 'rendering.render_target'},
+        variation={'render_target': ('rendering.render_target', False)},
+    ),
+    'swm/SimplePointMaze-v0': Record(
+        cls='SimplePointMaze',
+        env_name=None,
+        observation_space=gym.spaces.Box(
+            low=np.array([0.0, 0.0], dtype=np.float32),
+            high=np.array([5.0, 5.0], dtype=np.float32),
+            shape=(2,),
+            dtype=np.float32,
+        ),
+        observation=('observation',),
+        names={
+            'observation': lambda s: s.agent.position.float(),
+            'state': lambda s: s.agent.position.float(),
+            'width': 5.0,
+            'height': 5.0,
+        },
+        goal=True,
+        variation={'show_goal': ('rendering.show_goal', True)},
+        settings=('max_walls', 'min_walls', 'wall_min_size', 'wall_max_size'),
+        leaf_shapes={'agent.radius': (), 'agent.speed': (), 'goal.radius': ()},
+        extra_leaves=frozenset({'rendering.show_goal'}),
+        render_size=500,
+    ),
+    'swm/Piecewise-v0': Record(
+        cls='Piecewise',
+        env_name='Piecewise',
+        observation_space=gym.spaces.Box(
+            low=0, high=224, shape=(4,), dtype=np.float32
+        ),
+        observation=('observation',),
+        info=('proprio', 'state', 'goal_state', 'distance_to_target'),
+        names={
+            'proprio': 'agent.position',
+            'state': 'agent.position',
+            'goal_state': 'target.position',
+            'agent_position': 'agent.position',
+            'target_position': 'target.position',
+            'observation': lambda s: _cat(s.agent.position, s.target.position),
+            'distance_to_target': lambda s: _distance(s).double(),
+            'BORDER_SIZE': 14,
+            'IMG_SIZE': 224,
+        },
+        variation={'render_target': ('rendering.render_target', False)},
+        settings=('grid_n',),
     ),
 }
 
@@ -241,12 +304,15 @@ class SnvEnv(gym.Env):
         return {k: infos[k][0, 0].copy() for k in names}
 
     def _info(self, infos):
-        keys = [*self._pool.columns]
+        keys = [
+            k for k in self._pool.columns if k not in self._record.observation
+        ]
         keys += [k for k in infos if k.startswith('variation.')]
         if 'goal' in infos:
             keys.append('goal')
         info = {k: infos[k][0, 0].copy() for k in keys}
-        info['env_name'] = self._record.env_name
+        if self._record.env_name is not None:
+            info['env_name'] = self._record.env_name
         return info
 
 
