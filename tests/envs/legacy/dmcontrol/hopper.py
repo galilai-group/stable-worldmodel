@@ -4,48 +4,42 @@ import tempfile
 import numpy as np
 from dm_control import mjcf
 from dm_control.rl import control
-from dm_control.suite import humanoid
+from dm_control.suite import hopper
 from dm_control.suite.wrappers import action_scale
 
 from stable_worldmodel import spaces as swm_space
-from stable_worldmodel.envs.dmcontrol.dmcontrol import DMControlWrapper
+from .custom_tasks.hopper import (
+    CustomHopper,
+    Physics,
+)
+from .dmcontrol import DMControlWrapper
 
 
-_CONTROL_TIMESTEP = 0.025
-_DEFAULT_TIME_LIMIT = 25
+_CONTROL_TIMESTEP = 0.02
+_DEFAULT_TIME_LIMIT = 20
 
-_STAND_SPEED = 0
-_WALK_SPEED = 1
-_RUN_SPEED = 10
-
-_TASKS = ('stand', 'walk', 'run')
-
-_TASK_SPEEDS = {
-    'stand': _STAND_SPEED,
-    'walk': _WALK_SPEED,
-    'run': _RUN_SPEED,
-}
+_TASKS = ('stand', 'hop', 'hop-backward', 'flip', 'flip-backward')
 
 
-class HumanoidDMControlWrapper(DMControlWrapper):
+class HopperDMControlWrapper(DMControlWrapper):
     def __init__(
-        self, task='walk', seed=None, environment_kwargs=None, render_mode=None
+        self, task='hop', seed=None, environment_kwargs=None, render_mode=None
     ):
         if task not in _TASKS:
             raise ValueError(
                 f"Unknown task '{task}'. Must be one of {list(_TASKS)}"
             )
-        self._move_speed = _TASK_SPEEDS[task]
-        xml, assets = humanoid.get_model_and_assets()
+        self._task = task
+        xml, assets = hopper.get_model_and_assets()
         xml = xml.replace(b'file="./common/', b'file="common/')
-        suite_dir = os.path.dirname(humanoid.__file__)  # .../dm_control/suite
+        suite_dir = os.path.dirname(hopper.__file__)  # .../dm_control/suite
         self._mjcf_model = mjcf.from_xml_string(
             xml,
             model_dir=suite_dir,
             assets=assets or {},
         )
         self.compile_model(seed=seed, environment_kwargs=environment_kwargs)
-        super().__init__(self.env, 'humanoid')
+        super().__init__(self.env, 'hopper')
         self.variation_space = swm_space.Dict(
             {
                 'agent': swm_space.Dict(
@@ -66,17 +60,15 @@ class HumanoidDMControlWrapper(DMControlWrapper):
                             dtype=np.float32,
                             init_value=np.array([1000], dtype=np.float32),
                         ),
-                        'right_lower_arm_density': swm_space.Box(
+                        'foot_density': swm_space.Box(
                             low=500,
                             high=1500,
                             shape=(1,),
                             dtype=np.float32,
                             init_value=np.array([1000], dtype=np.float32),
                         ),
-                        # TODO lock left_knee joint (by default it is unlocked 1)
-                        'left_knee_locked': swm_space.Discrete(
-                            2, init_value=1
-                        ),
+                        # TODO lock foot joint (by default it is unlocked 1)
+                        'foot_locked': swm_space.Discrete(2, init_value=1),
                     }
                 ),
                 'gravity': swm_space.Dict(
@@ -161,12 +153,9 @@ class HumanoidDMControlWrapper(DMControlWrapper):
     @property
     def info(self):
         info = super().info
-        com_velocity = np.linalg.norm(
-            self.env.physics.center_of_mass_velocity()[[0, 1]]
-        )
-        info['speed'] = com_velocity
-        info['torso_upright'] = self.env.physics.torso_upright()
-        info['head_height'] = self.env.physics.head_height()
+        info['speed'] = float(self.env.physics.speed())
+        info['height'] = float(self.env.physics.height())
+        info['angmomentum'] = float(self.env.physics.angmomentum())
         return info
 
     def compile_model(self, seed=None, environment_kwargs=None):
@@ -176,13 +165,11 @@ class HumanoidDMControlWrapper(DMControlWrapper):
         mjcf.export_with_assets(
             self._mjcf_model,
             self._mjcf_tempdir.name,
-            out_file_name='humanoid.xml',
+            out_file_name='hopper.xml',
         )
-        xml_path = os.path.join(self._mjcf_tempdir.name, 'humanoid.xml')
-        physics = humanoid.Physics.from_xml_path(xml_path)
-        task = humanoid.Humanoid(
-            move_speed=self._move_speed, pure_state=False, random=seed
-        )
+        xml_path = os.path.join(self._mjcf_tempdir.name, 'hopper.xml')
+        physics = Physics.from_xml_path(xml_path)
+        task = CustomHopper(goal=self._task, random=seed)
         environment_kwargs = environment_kwargs or {}
         env = control.Environment(
             physics,
@@ -227,7 +214,7 @@ class HumanoidDMControlWrapper(DMControlWrapper):
         grid_texture.rgb1 = self.variation_space['floor']['color'].value[0]
         grid_texture.rgb2 = self.variation_space['floor']['color'].value[1]
 
-        # Modify agent (humanoid) color via material
+        # Modify agent (hopper) color via material
         agent_color_changed = False
 
         desired_rgb = np.asarray(
@@ -271,6 +258,7 @@ class HumanoidDMControlWrapper(DMControlWrapper):
         friction_changed = not np.allclose(current_friction, new_friction)
         floor_geom.friction = new_friction
 
+        mass_changed = False
         # Modify torso density
         torso_geom = mjcf_model.find('geom', 'torso')
         base = torso_geom.density if torso_geom.density is not None else 1000.0
@@ -283,17 +271,17 @@ class HumanoidDMControlWrapper(DMControlWrapper):
             mass_changed = True
         torso_geom.density = desired_density
 
-        # Modify right lower arm density
-        rla_geom = mjcf_model.find('geom', 'right_lower_arm')
-        base = rla_geom.density if rla_geom.density is not None else 1000.0
+        # Modify foot density
+        foot_geom = mjcf_model.find('geom', 'foot')
+        base = foot_geom.density if foot_geom.density is not None else 1000.0
         desired_density = float(
             np.asarray(
-                self.variation_space['agent']['right_lower_arm_density'].value
+                self.variation_space['agent']['foot_density'].value
             ).reshape(-1)[0]
         )
         if not np.allclose(base, desired_density):
             mass_changed = True
-        rla_geom.density = desired_density
+        foot_geom.density = desired_density
 
         # Modify light intensity if a global light exists.
         light_changed = False
@@ -319,7 +307,7 @@ class HumanoidDMControlWrapper(DMControlWrapper):
 
 
 if __name__ == '__main__':
-    env = HumanoidDMControlWrapper(seed=0)
+    env = HopperDMControlWrapper(seed=0)
     obs, info = env.reset()
     print('obs shape:', obs.shape)
     print('info:', info)

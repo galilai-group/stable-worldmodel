@@ -4,102 +4,102 @@ import tempfile
 import numpy as np
 from dm_control import mjcf
 from dm_control.rl import control
-from dm_control.suite import ball_in_cup
+from dm_control.suite import finger
 from dm_control.suite.wrappers import action_scale
 
 from stable_worldmodel import spaces as swm_space
-from stable_worldmodel.envs.dmcontrol.dmcontrol import DMControlWrapper
+from .dmcontrol import DMControlWrapper
 
 
-_DEFAULT_TIME_LIMIT = 20  # (seconds)
+_DEFAULT_TIME_LIMIT = 20
 _CONTROL_TIMESTEP = 0.02
 
+_EASY_TARGET_SIZE = 0.07
+_HARD_TARGET_SIZE = 0.03
 
-class BallInCupDMControlWrapper(DMControlWrapper):
-    def __init__(self, seed=None, environment_kwargs=None, render_mode=None):
-        xml, assets = ball_in_cup.get_model_and_assets()
+_TASKS = {'spin', 'turn_easy', 'turn_hard'}
+
+
+class FingerDMControlWrapper(DMControlWrapper):
+    def __init__(
+        self,
+        task='turn_hard',
+        seed=None,
+        environment_kwargs=None,
+        render_mode=None,
+    ):
+        if task not in _TASKS:
+            raise ValueError(
+                f"Unknown task '{task}'. Must be one of {sorted(_TASKS)}"
+            )
+        self._task_name = task
+        if task == 'turn_easy':
+            self._target_size = _EASY_TARGET_SIZE
+        else:
+            self._target_size = _HARD_TARGET_SIZE
+        xml, assets = finger.get_model_and_assets()
         xml = xml.replace(b'file="./common/', b'file="common/')
-        suite_dir = os.path.dirname(
-            ball_in_cup.__file__
-        )  # .../dm_control/suite
+        suite_dir = os.path.dirname(finger.__file__)  # .../dm_control/suite
         self._mjcf_model = mjcf.from_xml_string(
             xml,
             model_dir=suite_dir,
             assets=assets or {},
         )
         self.compile_model(seed=seed, environment_kwargs=environment_kwargs)
-        super().__init__(self.env, 'ball_in_cup')
+        super().__init__(self.env, 'finger')
         self.variation_space = swm_space.Dict(
             {
                 'agent': swm_space.Dict(
-                    {  # cup
-                        'color': swm_space.Box(
-                            low=0.0,
-                            high=1.0,
-                            shape=(3,),
-                            dtype=np.float64,
-                            init_value=np.array(
-                                [0.7, 0.5, 0.3], dtype=np.float64
-                            ),
-                        ),
-                        'density': swm_space.Box(
-                            low=500,
-                            high=1500,
-                            shape=(1,),
-                            dtype=np.float32,
-                            init_value=np.array([1000], dtype=np.float32),
-                        ),
-                    }
-                ),
-                'ball': swm_space.Dict(
-                    {  # ball
-                        'color': swm_space.Box(
-                            low=0.0,
-                            high=1.0,
-                            shape=(3,),
-                            dtype=np.float64,
-                            init_value=np.array(
-                                [0.7, 0.5, 0.3], dtype=np.float64
-                            ),
-                        ),
-                        'density': swm_space.Box(
-                            low=500,
-                            high=1500,
-                            shape=(1,),
-                            dtype=np.float32,
-                            init_value=np.array([1000], dtype=np.float32),
-                        ),
-                        'size': swm_space.Box(
-                            low=0.01,
-                            high=0.05,
-                            shape=(1,),
-                            dtype=np.float32,
-                            init_value=np.array([0.025], dtype=np.float32),
-                        ),
-                    }
-                ),
-                'gravity': swm_space.Dict(
                     {
-                        'x': swm_space.Box(
-                            low=-5.0,
-                            high=5.0,
-                            shape=(1,),
+                        'color': swm_space.Box(
+                            low=0.0,
+                            high=1.0,
+                            shape=(3,),
                             dtype=np.float64,
-                            init_value=np.array([0.0], dtype=np.float64),
+                            init_value=np.array(
+                                [0.7, 0.5, 0.3], dtype=np.float64
+                            ),
                         ),
-                        'y': swm_space.Box(
-                            low=-5.0,
-                            high=5.0,
+                        'proximal_density': swm_space.Box(
+                            low=500,
+                            high=1500,
                             shape=(1,),
-                            dtype=np.float64,
-                            init_value=np.array([0.0], dtype=np.float64),
+                            dtype=np.float32,
+                            init_value=np.array([1000], dtype=np.float32),
                         ),
-                        'z': swm_space.Box(
-                            low=-20.0,
-                            high=0.0,
+                        'fingertip_density': swm_space.Box(
+                            low=500,
+                            high=1500,
                             shape=(1,),
+                            dtype=np.float32,
+                            init_value=np.array([1000], dtype=np.float32),
+                        ),
+                    }
+                ),
+                'spinner': swm_space.Dict(
+                    {
+                        'color': swm_space.Box(
+                            low=0.0,
+                            high=1.0,
+                            shape=(3,),
                             dtype=np.float64,
-                            init_value=np.array([-9.81], dtype=np.float64),
+                            init_value=np.array(
+                                [0.7, 0.5, 0.3], dtype=np.float64
+                            ),
+                        ),
+                        'density': swm_space.Box(
+                            low=500,
+                            high=1500,
+                            shape=(1,),
+                            dtype=np.float32,
+                            init_value=np.array([1000], dtype=np.float32),
+                        ),
+                        'friction': swm_space.Box(
+                            low=0.0,
+                            high=1.0,
+                            shape=(1,),
+                            dtype=np.float32,
+                            init_value=np.array([0.1], dtype=np.float32),
                         ),
                     }
                 ),
@@ -150,33 +150,12 @@ class BallInCupDMControlWrapper(DMControlWrapper):
             }
         )
 
-    def apply_runtime_variations(self):
-        """Apply gravity variation directly on the compiled physics model."""
-        desired_gx = float(
-            np.asarray(self.variation_space['gravity']['x'].value).reshape(-1)[
-                0
-            ]
-        )
-        desired_gy = float(
-            np.asarray(self.variation_space['gravity']['y'].value).reshape(-1)[
-                0
-            ]
-        )
-        desired_gz = float(
-            np.asarray(self.variation_space['gravity']['z'].value).reshape(-1)[
-                0
-            ]
-        )
-        self.set_gravity([desired_gx, desired_gy, desired_gz])
-
-    def eval_state(self):
-        """Returns True if the ball is currently in the cup."""
-        return bool(self.env.physics.in_target())
-
     @property
     def info(self):
         info = super().info
-        info['success'] = float(self.eval_state())
+        info['hinge_velocity'] = self.env.physics.hinge_velocity()
+        info['target_position'] = self.env.physics.target_position().copy()
+        info['tip_position'] = self.env.physics.tip_position().copy()
         return info
 
     def compile_model(self, seed=None, environment_kwargs=None):
@@ -186,17 +165,22 @@ class BallInCupDMControlWrapper(DMControlWrapper):
         mjcf.export_with_assets(
             self._mjcf_model,
             self._mjcf_tempdir.name,
-            out_file_name='ball_in_cup.xml',
+            out_file_name='finger.xml',
         )
-        xml_path = os.path.join(self._mjcf_tempdir.name, 'ball_in_cup.xml')
-        physics = ball_in_cup.Physics.from_xml_path(xml_path)
-        task = ball_in_cup.BallInCup(random=seed)
+        xml_path = os.path.join(self._mjcf_tempdir.name, 'finger.xml')
+        physics = finger.Physics.from_xml_path(xml_path)
+        if self._task_name == 'spin':
+            task = finger.Spin(random=seed)
+        elif self._task_name == 'turn_easy':
+            task = finger.Turn(target_radius=_EASY_TARGET_SIZE, random=seed)
+        else:
+            task = finger.Turn(target_radius=_HARD_TARGET_SIZE, random=seed)
         environment_kwargs = environment_kwargs or {}
         env = control.Environment(
             physics,
             task,
-            control_timestep=_CONTROL_TIMESTEP,
             time_limit=_DEFAULT_TIME_LIMIT,
+            control_timestep=_CONTROL_TIMESTEP,
             **environment_kwargs,
         )
         env = action_scale.Wrapper(env, minimum=-1.0, maximum=1.0)
@@ -235,7 +219,7 @@ class BallInCupDMControlWrapper(DMControlWrapper):
         grid_texture.rgb1 = self.variation_space['floor']['color'].value[0]
         grid_texture.rgb2 = self.variation_space['floor']['color'].value[1]
 
-        # Modify agent (cup) color via material
+        # Modify agent color via material
         agent_color_changed = False
 
         desired_rgb = np.asarray(
@@ -256,51 +240,90 @@ class BallInCupDMControlWrapper(DMControlWrapper):
 
         mass_changed = False
 
-        # Modify cup density
-        cup_part_0_geom = mjcf_model.find('geom', 'cup_part_0')
-        cup_part_1_geom = mjcf_model.find('geom', 'cup_part_1')
-        cup_part_2_geom = mjcf_model.find('geom', 'cup_part_2')
-        cup_part_3_geom = mjcf_model.find('geom', 'cup_part_3')
-        cup_part_4_geom = mjcf_model.find('geom', 'cup_part_4')
+        # Modify proximal density
+        proximal_geom = mjcf_model.find('geom', 'proximal')
         base = (
-            cup_part_0_geom.density
-            if cup_part_0_geom.density is not None
+            proximal_geom.density
+            if proximal_geom.density is not None
             else 1000.0
         )
         desired_density = float(
-            np.asarray(self.variation_space['agent']['density'].value).reshape(
-                -1
-            )[0]
+            np.asarray(
+                self.variation_space['agent']['proximal_density'].value
+            ).reshape(-1)[0]
         )
         if not np.allclose(base, desired_density):
             mass_changed = True
-        cup_part_0_geom.density = desired_density
-        cup_part_1_geom.density = desired_density
-        cup_part_2_geom.density = desired_density
-        cup_part_3_geom.density = desired_density
-        cup_part_4_geom.density = desired_density
+        proximal_geom.density = desired_density
 
-        # Modify ball density
-        ball_geom = mjcf_model.find('geom', 'ball')
-        base = ball_geom.density if ball_geom.density is not None else 1000.0
+        # Modify fingertip density
+        fingertip_geom = mjcf_model.find('geom', 'fingertip')
+        base = (
+            fingertip_geom.density
+            if fingertip_geom.density is not None
+            else 1000.0
+        )
         desired_density = float(
-            np.asarray(self.variation_space['ball']['density'].value).reshape(
-                -1
-            )[0]
+            np.asarray(
+                self.variation_space['agent']['fingertip_density'].value
+            ).reshape(-1)[0]
         )
         if not np.allclose(base, desired_density):
             mass_changed = True
-        ball_geom.density = desired_density
+        fingertip_geom.density = desired_density
 
-        # Modify ball size
-        desired_size = float(
-            np.asarray(self.variation_space['ball']['size'].value).reshape(-1)[
-                0
-            ]
+        # Modify spinner density
+        cap1_geom = mjcf_model.find('geom', 'cap1')
+        cap2_geom = mjcf_model.find('geom', 'cap2')
+        base = cap1_geom.density if cap1_geom.density is not None else 1000.0
+        desired_density = float(
+            np.asarray(
+                self.variation_space['spinner']['density'].value
+            ).reshape(-1)[0]
         )
-        if not np.allclose(ball_geom.size[0], desired_size):
+        if not np.allclose(base, desired_density):
             mass_changed = True
-        ball_geom.size = [desired_size]
+        cap1_geom.density = desired_density
+        cap2_geom.density = desired_density
+
+        # Modify spinner color
+        spinner_color_changed = False
+        base = (
+            cap1_geom.rgba
+            if cap1_geom.rgba is not None
+            else np.array([0.7, 0.5, 0.3, 1.0], dtype=np.float32)
+        )
+        desired_rgba = np.concatenate(
+            [
+                np.asarray(
+                    self.variation_space['spinner']['color'].value,
+                    dtype=np.float32,
+                ).reshape(3),
+                np.array([1.0], dtype=np.float32),
+            ],
+            axis=0,
+        )
+        if not np.allclose(base, desired_rgba):
+            spinner_color_changed = True
+        cap1_geom.rgba = desired_rgba
+        cap2_geom.rgba = desired_rgba
+
+        # Modify spinner friction
+        spinner_friction_changed = False
+        spinner_joint = mjcf_model.find('joint', 'hinge')
+        base = (
+            spinner_joint.frictionloss
+            if spinner_joint.frictionloss is not None
+            else 0.1
+        )
+        desired_friction = float(
+            np.asarray(
+                self.variation_space['spinner']['friction'].value
+            ).reshape(-1)[0]
+        )
+        if not np.allclose(base, desired_friction):
+            spinner_friction_changed = True
+        spinner_joint.frictionloss = desired_friction
 
         # Modify light intensity if a global light exists.
         light_changed = False
@@ -316,9 +339,11 @@ class BallInCupDMControlWrapper(DMControlWrapper):
         # Modify target appearance (color, shape)
         target_changed = False
 
-        target_site = mjcf_model.find('site', 'target')
+        target_geom = mjcf_model.find('site', 'target')
+        target_mat = mjcf_model.find('material', 'target')
 
-        assert target_site is not None, "Expected site named 'target'"
+        assert target_geom is not None, "Expected site named 'target'"
+        assert target_mat is not None, "Expected material named 'target'"
 
         # ----- Color -----
         desired_rgb = np.asarray(
@@ -329,11 +354,11 @@ class BallInCupDMControlWrapper(DMControlWrapper):
             # If not rendering target, make it transparent
             desired_rgba[3] = 0.0
 
-        if target_site.rgba is None or not np.allclose(
-            target_site.rgba, desired_rgba
+        if target_mat.rgba is None or not np.allclose(
+            target_mat.rgba, desired_rgba
         ):
             target_changed = True
-        target_site.rgba = desired_rgba
+        target_mat.rgba = desired_rgba
 
         # ----- Shape -----
         # 0 = box, 1 = sphere
@@ -341,14 +366,18 @@ class BallInCupDMControlWrapper(DMControlWrapper):
 
         if shape_id == 0:
             desired_type = 'box'
+            desired_size = np.array(
+                [self._target_size, self._target_size, self._target_size],
+                dtype=np.float32,
+            )
         else:
             desired_type = 'sphere'
+            desired_size = np.array([self._target_size], dtype=np.float32)
 
-        desired_size = np.array([0.05, 0.006, 0.05], dtype=np.float32)
-        if target_site.type != desired_type:
+        if target_geom.type != desired_type:
             target_changed = True
-        target_site.type = desired_type
-        target_site.size = desired_size
+        target_geom.type = desired_type
+        target_geom.size = desired_size
 
         # If any properties changed, mark the model as dirty.
         if (
@@ -357,13 +386,15 @@ class BallInCupDMControlWrapper(DMControlWrapper):
             or mass_changed
             or target_changed
             or agent_color_changed
+            or spinner_color_changed
+            or spinner_friction_changed
         ):
             self.mark_dirty()
         return mjcf_model
 
 
 if __name__ == '__main__':
-    env = BallInCupDMControlWrapper(seed=0)
+    env = FingerDMControlWrapper(seed=0)
     obs, info = env.reset()
     print('obs shape:', obs.shape)
     print('info:', info)

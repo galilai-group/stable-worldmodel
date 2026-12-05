@@ -4,30 +4,35 @@ import tempfile
 import numpy as np
 from dm_control import mjcf
 from dm_control.rl import control
-from dm_control.suite import cartpole
+from dm_control.suite import manipulator
 from dm_control.suite.wrappers import action_scale
 
 from stable_worldmodel import spaces as swm_space
-from stable_worldmodel.envs.dmcontrol.dmcontrol import DMControlWrapper
+from .dmcontrol import DMControlWrapper
 
 
-_DEFAULT_TIME_LIMIT = 10
+_CONTROL_TIMESTEP = 0.01  # (Seconds)
+_TIME_LIMIT = 10  # (Seconds)
+
+_SMALL_TARGET = 0.015
 
 
-class CartpoleDMControlWrapper(DMControlWrapper):
+class ManipulatorDMControlWrapper(DMControlWrapper):
     def __init__(self, seed=None, environment_kwargs=None, render_mode=None):
-        xml, assets = cartpole.get_model_and_assets()
+        xml, assets = manipulator.make_model(use_peg=False, insert=False)
         xml = xml.replace(b'file="./common/', b'file="common/')
-        suite_dir = os.path.dirname(cartpole.__file__)  # .../dm_control/suite
+        suite_dir = os.path.dirname(
+            manipulator.__file__
+        )  # .../dm_control/suite
         self._mjcf_model = mjcf.from_xml_string(
             xml,
             model_dir=suite_dir,
             assets=assets or {},
         )
         self.compile_model(seed=seed, environment_kwargs=environment_kwargs)
-        super().__init__(self.env, 'cartpole')
+        super().__init__(self.env, 'manipulator')
         self.variation_space = swm_space.Dict(
-            {  # TODO check default values to match original cheetah env
+            {
                 'agent': swm_space.Dict(
                     {
                         'color': swm_space.Box(
@@ -39,48 +44,27 @@ class CartpoleDMControlWrapper(DMControlWrapper):
                                 [0.7, 0.5, 0.3], dtype=np.float64
                             ),
                         ),
-                        'cart_mass': swm_space.Box(
-                            low=0.5,
-                            high=1.5,
-                            shape=(1,),
-                            dtype=np.float32,
-                            init_value=np.array([1], dtype=np.float32),
-                        ),
-                        'pole_density': swm_space.Box(
+                        'upper_arm_density': swm_space.Box(
                             low=500,
                             high=1500,
                             shape=(1,),
                             dtype=np.float32,
                             init_value=np.array([1000], dtype=np.float32),
                         ),
-                        # TODO various shapes
-                        'cart_shape': swm_space.Discrete(
-                            2, init_value=1
-                        ),  # 0: box, 1: sphere
-                    }
-                ),
-                'gravity': swm_space.Dict(
-                    {
-                        'x': swm_space.Box(
-                            low=-5.0,
-                            high=5.0,
+                        'hand_density': swm_space.Box(
+                            low=500,
+                            high=1500,
                             shape=(1,),
-                            dtype=np.float64,
-                            init_value=np.array([0.0], dtype=np.float64),
+                            dtype=np.float32,
+                            init_value=np.array([1000], dtype=np.float32),
                         ),
-                        'y': swm_space.Box(
-                            low=-5.0,
-                            high=5.0,
+                        # TODO should modify length of arm
+                        'upper_arm_length': swm_space.Box(
+                            low=500,
+                            high=1500,
                             shape=(1,),
-                            dtype=np.float64,
-                            init_value=np.array([0.0], dtype=np.float64),
-                        ),
-                        'z': swm_space.Box(
-                            low=-20.0,
-                            high=0.0,
-                            shape=(1,),
-                            dtype=np.float64,
-                            init_value=np.array([-9.81], dtype=np.float64),
+                            dtype=np.float32,
+                            init_value=np.array([1000], dtype=np.float32),
                         ),
                     }
                 ),
@@ -98,6 +82,25 @@ class CartpoleDMControlWrapper(DMControlWrapper):
                         ),
                     }
                 ),
+                'target': swm_space.Dict(
+                    {
+                        'color': swm_space.Box(
+                            low=0.0,
+                            high=1.0,
+                            shape=(3,),
+                            dtype=np.float64,
+                            init_value=np.array(
+                                [0.6, 0.3, 0.3], dtype=np.float64
+                            ),
+                        ),
+                        'shape': swm_space.Discrete(
+                            2, init_value=1
+                        ),  # 0: box, 1: sphere
+                    }
+                ),
+                'rendering': swm_space.Dict(
+                    {'render_target': swm_space.Discrete(2, init_value=0)}
+                ),
                 'light': swm_space.Dict(
                     {
                         'intensity': swm_space.Box(
@@ -112,25 +115,6 @@ class CartpoleDMControlWrapper(DMControlWrapper):
             }
         )
 
-    def apply_runtime_variations(self):
-        """Apply gravity variation directly on the compiled physics model."""
-        desired_gx = float(
-            np.asarray(self.variation_space['gravity']['x'].value).reshape(-1)[
-                0
-            ]
-        )
-        desired_gy = float(
-            np.asarray(self.variation_space['gravity']['y'].value).reshape(-1)[
-                0
-            ]
-        )
-        desired_gz = float(
-            np.asarray(self.variation_space['gravity']['z'].value).reshape(-1)[
-                0
-            ]
-        )
-        self.set_gravity([desired_gx, desired_gy, desired_gz])
-
     def compile_model(self, seed=None, environment_kwargs=None):
         """Compile the MJCF model into DMControl env."""
         assert self._mjcf_model is not None, 'No MJCF model to compile!'
@@ -138,15 +122,20 @@ class CartpoleDMControlWrapper(DMControlWrapper):
         mjcf.export_with_assets(
             self._mjcf_model,
             self._mjcf_tempdir.name,
-            out_file_name='cartpole.xml',
+            out_file_name='manipulator.xml',
         )
-        xml_path = os.path.join(self._mjcf_tempdir.name, 'cartpole.xml')
-        physics = cartpole.Physics.from_xml_path(xml_path)
-        # TODO swing up can be set to False for random initial conditions
-        task = cartpole.Balance(swing_up=True, sparse=True, random=seed)
+        xml_path = os.path.join(self._mjcf_tempdir.name, 'manipulator.xml')
+        physics = manipulator.Physics.from_xml_path(xml_path)
+        task = manipulator.Bring(
+            use_peg=False, insert=False, fully_observable=True, random=seed
+        )
         environment_kwargs = environment_kwargs or {}
         env = control.Environment(
-            physics, task, time_limit=_DEFAULT_TIME_LIMIT, **environment_kwargs
+            physics,
+            task,
+            time_limit=_TIME_LIMIT,
+            control_timestep=_CONTROL_TIMESTEP,
+            **environment_kwargs,
         )
         env = action_scale.Wrapper(env, minimum=-1.0, maximum=1.0)
         self.env = env
@@ -184,7 +173,7 @@ class CartpoleDMControlWrapper(DMControlWrapper):
         grid_texture.rgb1 = self.variation_space['floor']['color'].value[0]
         grid_texture.rgb2 = self.variation_space['floor']['color'].value[1]
 
-        # Modify agent (cartpole) color via material
+        # Modify agent (manipulator) color via material
         agent_color_changed = False
 
         desired_rgb = np.asarray(
@@ -205,29 +194,29 @@ class CartpoleDMControlWrapper(DMControlWrapper):
 
         mass_changed = False
 
-        # Modify cart mass
-        cart_geom = mjcf_model.find('geom', 'cart')
-        base = cart_geom.mass if cart_geom.mass is not None else 1.0
-        desired_mass = float(
-            np.asarray(
-                self.variation_space['agent']['cart_mass'].value
-            ).reshape(-1)[0]
-        )
-        if not np.allclose(base, desired_mass):
-            mass_changed = True
-        cart_geom.mass = desired_mass
-
-        # Modify pole density
-        pole_geom = mjcf_model.find('geom', 'pole_1')
-        base = pole_geom.density if pole_geom.density is not None else 1000.0
+        # Modify arm density
+        arm_geom = mjcf_model.find('geom', 'upper_arm')
+        base = arm_geom.density if arm_geom.density is not None else 1000.0
         desired_density = float(
             np.asarray(
-                self.variation_space['agent']['pole_density'].value
+                self.variation_space['agent']['upper_arm_density'].value
             ).reshape(-1)[0]
         )
         if not np.allclose(base, desired_density):
             mass_changed = True
-        pole_geom.density = desired_density
+        arm_geom.density = desired_density
+
+        # Modify hand density
+        hand_geom = mjcf_model.find('geom', 'hand')
+        base = hand_geom.density if hand_geom.density is not None else 1000.0
+        desired_density = float(
+            np.asarray(
+                self.variation_space['agent']['hand_density'].value
+            ).reshape(-1)[0]
+        )
+        if not np.allclose(base, desired_density):
+            mass_changed = True
+        hand_geom.density = desired_density
 
         # Modify light intensity if a global light exists.
         light_changed = False
@@ -240,11 +229,54 @@ class CartpoleDMControlWrapper(DMControlWrapper):
         )
         light.diffuse = desired_diffuse
 
+        # Modify target appearance (color, shape)
+        target_changed = False
+
+        target_geom = mjcf_model.find('geom', 'target_ball')
+        target_mat = mjcf_model.find('material', 'target')
+
+        assert target_geom is not None, "Expected geom named 'target_ball'"
+        assert target_mat is not None, "Expected material named 'target'"
+
+        # ----- Color -----
+        desired_rgb = np.asarray(
+            self.variation_space['target']['color'].value, dtype=np.float32
+        ).reshape(3)
+        desired_rgba = np.concatenate([desired_rgb, [1.0]], axis=0)
+        if self.variation_space['rendering']['render_target'].value == 0:
+            # If not rendering target, make it transparent
+            desired_rgba[3] = 0.0
+
+        if target_mat.rgba is None or not np.allclose(
+            target_mat.rgba, desired_rgba
+        ):
+            target_changed = True
+        target_mat.rgba = desired_rgba
+
+        # ----- Shape -----
+        # 0 = box, 1 = sphere
+        shape_id = int(self.variation_space['target']['shape'].value)
+
+        if shape_id == 0:
+            desired_type = 'box'
+            desired_size = np.array(
+                [_SMALL_TARGET, _SMALL_TARGET, _SMALL_TARGET], dtype=np.float32
+            )
+        else:
+            desired_type = 'sphere'
+            desired_size = np.array([_SMALL_TARGET], dtype=np.float32)
+
+        if target_geom.type != desired_type:
+            target_changed = True
+        target_geom.type = desired_type
+        target_geom.size = desired_size
+
         # If any properties changed, mark the model as dirty.
         if (
             light_changed
             or texture_changed
             or mass_changed
+            or target_changed
             or agent_color_changed
         ):
             self.mark_dirty()
@@ -252,7 +284,7 @@ class CartpoleDMControlWrapper(DMControlWrapper):
 
 
 if __name__ == '__main__':
-    env = CartpoleDMControlWrapper(seed=0)
+    env = ManipulatorDMControlWrapper(seed=0)
     obs, info = env.reset()
     print('obs shape:', obs.shape)
     print('info:', info)

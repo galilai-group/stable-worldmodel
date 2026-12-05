@@ -17,6 +17,117 @@ import torch
 
 
 @dataclass(frozen=True)
+class Leaf:
+    """One SWM variation leaf of an id whose record has ``leaves``.
+
+    Attributes:
+        init: Default value.
+        low: Lower bound of a Box leaf.
+        high: Upper bound of a Box leaf.
+        shape: Shape of a Box leaf.
+        dtype: dtype of a Box leaf.
+        n: Number of values of a Discrete leaf, or None for a Box leaf.
+        target: stable-envs leaf that gets the value, or None if the leaf
+            changes nothing.
+        scale: Factor from the SWM value to the stable-envs value.
+    """
+
+    init: Any
+    low: Any = 0.0
+    high: Any = 1.0
+    shape: tuple[int, ...] = (1,)
+    dtype: Any = np.float32
+    n: int | None = None
+    target: str | None = None
+    scale: float = 1.0
+
+    @property
+    def value_shape(self) -> tuple[int, ...]:
+        """Shape of the value of one env."""
+        return () if self.n is not None else self.shape
+
+    @property
+    def value_dtype(self) -> np.dtype:
+        """dtype of the value."""
+        return np.dtype(np.int64 if self.n is not None else self.dtype)
+
+    def space(self):
+        """The SWM space of the leaf."""
+        from stable_worldmodel import spaces as swm_spaces
+
+        if self.n is not None:
+            return swm_spaces.Discrete(self.n, init_value=int(self.init))
+        return swm_spaces.Box(
+            low=self.low,
+            high=self.high,
+            shape=self.shape,
+            dtype=self.dtype,
+            init_value=self.default(),
+        )
+
+    def default(self) -> np.ndarray:
+        """The default value of one env."""
+        return np.asarray(self.init, self.value_dtype).reshape(
+            self.value_shape
+        )
+
+    def sample(self, rng: np.random.Generator) -> np.ndarray:
+        """A uniform draw of the value of one env."""
+        if self.n is not None:
+            return np.asarray(rng.integers(0, self.n), np.int64)
+        value = rng.uniform(self.low, self.high, self.shape)
+        return value.astype(self.dtype)
+
+    def contains(self, values: np.ndarray) -> bool:
+        """Whether every value in ``values`` is in the space."""
+        if self.n is not None:
+            return bool(((values >= 0) & (values < self.n)).all())
+        low = np.asarray(self.low, self.dtype)
+        high = np.asarray(self.high, self.dtype)
+        return bool(((values >= low) & (values <= high)).all())
+
+    def convert(self, values: np.ndarray) -> np.ndarray:
+        """The ``(num_envs, width)`` stable-envs values of ``(num_envs,
+        ...)`` SWM values."""
+        values = values.reshape(len(values), -1)
+        if self.n is not None:
+            return values.astype(np.int64)
+        return values * self.scale if self.scale != 1.0 else values
+
+
+class Hooks:
+    """Steps of :class:`SnvPool` that an id changes.
+
+    The default methods change nothing.
+    """
+
+    def reset_options(self, pool, swm_options: dict, options: dict, rows):
+        """The stable-envs reset options.
+
+        Args:
+            pool: The pool.
+            swm_options: The reset options that SWM got.
+            options: The stable-envs reset options made so far.
+            rows: ``(num_envs,)`` bool array of the envs that reset.
+        """
+        return options
+
+    def after_reset(self, pool, state, swm_options: dict, rows):
+        """The State after a reset. It can restore a changed State."""
+        return state
+
+    def names(self, pool, state, out) -> dict:
+        """State router names of this step, as ``{name: value}``.
+
+        Args:
+            pool: The pool.
+            state: The State.
+            out: The stable-envs step output, or None after a reset.
+        """
+        return {}
+
+
+@dataclass(frozen=True)
 class Record:
     """How one ``swm/*`` id runs on stable-envs.
 
@@ -49,6 +160,19 @@ class Record:
             ``[0, 1]``; each stable-envs leaf gets it as uint8. If not empty,
             the SWM variation space has a ``physics`` group with the
             stable-envs ``physics.*`` leaves and these leaves.
+        tasks: Values of the SWM ``task`` argument, each with the stable-envs
+            class that runs that task. ``cls`` is the default task's class.
+        leaves: The SWM variation space, as ``{leaf: Leaf}``. If not empty,
+            SWM draws and checks every leaf, and passes the values of the
+            leaves that have a ``target`` to stable-envs at each reset.
+        untargeted: SWM leaves that change nothing for a task class, by
+            class, although they have a ``target``.
+        task_spaces: Observation spaces of the task classes whose
+            observation is not ``observation_space``.
+        action_dtype: dtype of the SWM action space.
+        defaults: stable-envs constructor arguments that SWM sets unless
+            the caller gives them.
+        hooks: :class:`Hooks` of the id, or None.
     """
 
     cls: str
@@ -64,6 +188,32 @@ class Record:
     render_size: int = 224
     env_ids: dict[str, dict] = field(default_factory=dict)
     colors: dict[str, tuple] = field(default_factory=dict)
+    tasks: dict[str, str] = field(default_factory=dict)
+    leaves: dict[str, Leaf] = field(default_factory=dict)
+    task_spaces: dict[str, gym.Space] = field(default_factory=dict)
+    untargeted: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    action_dtype: Any = np.float32
+    defaults: dict[str, Any] = field(default_factory=dict)
+    hooks: Hooks | None = None
+
+    def resolve(self, kwargs: dict) -> tuple[str, dict]:
+        """The stable-envs class of ``kwargs`` and the other arguments.
+
+        Raises:
+            ValueError: If ``task`` is not one of ``tasks``.
+        """
+        kwargs = dict(kwargs)
+        if not self.tasks:
+            return self.cls, kwargs
+        task = kwargs.pop('task', None)
+        if task is None:
+            return self.cls, kwargs
+        if task not in self.tasks:
+            raise ValueError(
+                f'{self.env_name} takes task in {list(self.tasks)}, '
+                f'got {task!r}'
+            )
+        return self.tasks[task], kwargs
 
     def make_kwargs(self, kwargs: dict) -> tuple[dict, dict]:
         """Split SWM ``kwargs`` for stable-envs.
@@ -76,7 +226,7 @@ class Record:
             NotImplementedError: If ``render_mode`` is not ``'rgb_array'``.
             ValueError: If ``env_id`` is not one of ``env_ids``.
         """
-        out, variation = {}, {}
+        out, variation = dict(self.defaults), {}
         for key, value in kwargs.items():
             if key == 'render_mode':
                 if value not in (None, 'rgb_array'):
@@ -354,7 +504,7 @@ class SnvEnv(gym.Env):
         self._record: Record = self._pool.record
         self.render_mode = render_mode
         self.action_space = self._pool.single_action_space
-        self.observation_space = self._record.observation_space
+        self.observation_space = self._pool.single_observation_space
 
     @property
     def variation_space(self):
@@ -414,4 +564,6 @@ class SnvEnv(gym.Env):
         return info
 
 
-__all__ = ['RECORDS', 'Record', 'SnvEnv']
+from stable_worldmodel.envs import snv_dmc  # noqa: E402, F401
+
+__all__ = ['RECORDS', 'Hooks', 'Leaf', 'Record', 'SnvEnv']

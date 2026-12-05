@@ -190,6 +190,7 @@ class _LegacyEnv:
         {
             'reset_options_from_dataset',
             'set_new_target',
+            'set_target_qpos',
             '_set_state',
             '_set_goal_state',
         }
@@ -298,16 +299,17 @@ class SnvPool:
         self.env_name = self.record.env_name
         if self.record.env_ids:
             self.env_name = kwargs.get('env_id', self.env_name)
+        self.cls, kwargs = self.record.resolve(kwargs)
         kwargs, variation = self.record.make_kwargs(kwargs)
         if image_shape is not None:
             image_shape = tuple(int(n) for n in image_shape)
-            native = getattr(snv, self.record.cls).native_size
+            native = getattr(snv, self.cls).native_size
             size = self.record.render_size
             square = image_shape[0] == image_shape[1]
             if native_render and square and native in (None, image_shape[0]):
                 size = image_shape[0]
             kwargs.setdefault('size', size)
-        self.env = snv.make(self.record.cls, num_envs=num_envs, **kwargs)
+        self.env = snv.make(self.cls, num_envs=num_envs, **kwargs)
         if variation:
             self.env.set_variation(variation)
         self.image_shape = image_shape
@@ -330,6 +332,12 @@ class SnvPool:
             name: np.tile(np.asarray(c[3], np.float32), (num_envs, 1))
             for name, c in self.record.colors.items()
         }
+        self._swm = {
+            name: np.tile(leaf.default(), (num_envs,) + (1,) * leaf.default().ndim)
+            for name, leaf in self.record.leaves.items()
+        }
+        self._extra: dict[str, Any] = {}
+        self._untargeted = set(self.record.untargeted.get(self.cls, ()))
         self._swm_space = None
         spec = self.env.action_spec
         self._discrete = spec.discrete_n is not None
@@ -343,12 +351,14 @@ class SnvPool:
                 for v in (spec.low, spec.high)
             )
             self.single_action_space = gym.spaces.Box(
-                low, high, dtype=np.float32
+                low, high, dtype=self.record.action_dtype
             )
         self.action_space = gym.vector.utils.batch_space(
             self.single_action_space, num_envs
         )
-        self.single_observation_space = self.record.observation_space
+        self.single_observation_space = self.record.task_spaces.get(
+            self.cls, self.record.observation_space
+        )
         self.observation_space = gym.vector.utils.batch_space(
             self.single_observation_space, num_envs
         )
@@ -369,9 +379,10 @@ class SnvPool:
         """Variation space of the env.
 
         It is the space of the stable-envs environment, or, for an id whose
-        record has ``colors``, the SWM space with the SWM leaf names.
+        record has ``colors`` or ``leaves``, the SWM space with the SWM leaf
+        names.
         """
-        if not self.record.colors:
+        if not (self.record.colors or self.record.leaves):
             return self.env.variation_space
         if self._swm_space is None:
             self._swm_space = self._make_swm_space()
@@ -390,8 +401,9 @@ class SnvPool:
         if self._router is None:
             import stable_envs as snv
 
+            names = {**self.record.names, **self._extra}
             self._router = StateRouter(
-                snv.Fields(self._state), self.record.names, self._variation
+                snv.Fields(self._state), names, self._variation
             )
         return self._router
 
@@ -443,9 +455,15 @@ class SnvPool:
         watch = (options or {}).get('variation')
         rows = self._rows(mask)
         values, given = self._seeds(seed)
-        colors = {}
+        colors, swm = {}, {}
+        swm_options = dict(options or {})
         if self.record.colors:
             options, colors = self._color_options(options, rows, values, given)
+        if self.record.leaves:
+            options, swm = self._leaf_options(options, rows, values, given)
+        hooks = self.record.hooks
+        if hooks is not None:
+            options = hooks.reset_options(self, swm_options, options, rows)
         if mask is None and not isinstance(seed, list | tuple | np.ndarray):
             state = self.env.reset(
                 seed=None if seed is None else int(seed), options=options
@@ -453,11 +471,16 @@ class SnvPool:
         else:
             picked = np.where(rows & given, values, None)
             state = self.env.reset(seed=picked, options=options, rows=rows)
+        if hooks is not None:
+            state = hooks.after_reset(self, state, swm_options, rows)
         self.seeds[rows & given] = values[rows & given]
         self._colors.update(colors)
+        self._swm.update(swm)
         if watch is not None:
             self._watch = self._watched(watch)
         self._set_state(state)
+        if hooks is not None:
+            self._extra = hooks.names(self, state, None)
         self._variation = self._read_variation()
         self._variation_np = None
         idx = np.flatnonzero(rows)
@@ -503,7 +526,9 @@ class SnvPool:
             held = held.astype(np.int64)
             env_actions = held.reshape(b, 1)
         else:
-            actions = np.asarray(actions, dtype=np.float32)
+            actions = np.asarray(
+                actions, dtype=self.single_action_space.dtype
+            )
             held = np.where(
                 rows.reshape(-1, *([1] * (actions.ndim - 1))), actions, 0
             )
@@ -520,6 +545,8 @@ class SnvPool:
             frames=slice(-1, None) if self.image_shape else None,
         )
         self._set_state(out['state'])
+        if self.record.hooks is not None:
+            self._extra = self.record.hooks.names(self, out['state'], out)
         keys = out.keys()
         reward = (
             _numpy(out['reward'], b).astype(np.float64)
@@ -586,7 +613,10 @@ class SnvPool:
         from stable_worldmodel import spaces as swm_spaces
 
         groups: dict[str, dict] = {}
-        for path in self._color_leaves():
+        for path, leaf in self.record.leaves.items():
+            group, name = path.split('.', 1)
+            groups.setdefault(group, {})[name] = leaf.space()
+        for path in self._color_leaves() if self.record.colors else ():
             group, name = path.split('.', 1)
             if path in self.record.colors:
                 _, low, high, default = self.record.colors[path]
@@ -663,6 +693,66 @@ class SnvPool:
             out.pop('variation_values', None)
         return out, colors
 
+    def _leaf_options(self, options, rows, seeds, given):
+        """Reset options for stable-envs, and the SWM leaves they set.
+
+        SWM draws the leaves that ``variation`` names in their SWM ranges,
+        one stream per row seed and leaf, and takes ``variation_values`` in
+        SWM names. A reset env takes the default of every other leaf. The
+        stable-envs options set each leaf with a ``target`` in every row.
+
+        Returns:
+            The stable-envs options, and ``{SWM leaf: (num_envs, ...)}``
+            values to keep once the reset succeeds.
+
+        Raises:
+            ValueError: If a name is not an SWM leaf or group, or a value
+                is out of its leaf's space.
+        """
+        out = dict(options or {})
+        names = out.pop('variation', None)
+        given_values = dict(out.pop('variation_values', None) or {})
+        sampled = []
+        if isinstance(names, list | tuple):
+            sampled = self._watched(names)
+        leaves = self.record.leaves
+        unknown = sorted(
+            {*sampled, *given_values} - set(leaves), key=str
+        )
+        if unknown:
+            raise ValueError(
+                f'{self.spec.id} has no variation leaves {unknown}'
+            )
+        idx = np.flatnonzero(rows)
+        b = self.num_envs
+        swm, values = {}, {}
+        for name, leaf in leaves.items():
+            new = self._swm[name].copy()
+            new[idx] = leaf.default()
+            if name in sampled:
+                tag = zlib.crc32(name.encode())
+                for i in idx:
+                    rng = (
+                        np.random.default_rng((int(seeds[i]), tag))
+                        if given[i]
+                        else self._rng
+                    )
+                    new[i] = leaf.sample(rng)
+            if name in given_values:
+                value = np.asarray(given_values[name], leaf.value_dtype)
+                value = value.reshape(-1, *leaf.value_shape)
+                new[idx] = value[idx] if len(value) == b > 1 else value[0]
+            if not leaf.contains(new[idx]):
+                raise ValueError(
+                    f'{self.spec.id}: {name} values {new[idx].tolist()} '
+                    'are out of the variation space'
+                )
+            swm[name] = new
+            if leaf.target is not None and name not in self._untargeted:
+                values[leaf.target] = leaf.convert(new)
+        out['variation_values'] = values
+        return out, swm
+
     def close(self):
         """Release the stable-envs environment."""
         self.env.close()
@@ -691,7 +781,9 @@ class SnvPool:
 
         ``'all'`` and a group such as ``'door'`` name their leaves.
         """
-        if self.record.colors:
+        if self.record.leaves:
+            leaves = list(self.record.leaves)
+        elif self.record.colors:
             leaves = self._color_leaves()
         else:
             leaves = list(self.env.variation_names)
@@ -718,6 +810,8 @@ class SnvPool:
             leaf = values[:, offset : offset + width]
             torch_dtype = torch.from_numpy(np.empty(0, dtype)).dtype
             out[path] = leaf.reshape(-1, *shape).to(torch_dtype)
+        for name, value in self._swm.items():
+            out[name] = torch.as_tensor(value.copy())
         return out
 
     def _frames(self, key: str, frames: torch.Tensor):

@@ -58,65 +58,25 @@ register(
     entry_point='stable_worldmodel.envs.rocket_landing.pyflyt_rocketlanding:RocketLandingEnv',
 )
 
-register(
-    id='swm/HumanoidDMControl-v0',
-    entry_point='stable_worldmodel.envs.dmcontrol.humanoid:HumanoidDMControlWrapper',
-)
-
-register(
-    id='swm/CheetahDMControl-v0',
-    entry_point='stable_worldmodel.envs.dmcontrol.cheetah:CheetahDMControlWrapper',
-)
-
-register(
-    id='swm/HopperDMControl-v0',
-    entry_point='stable_worldmodel.envs.dmcontrol.hopper:HopperDMControlWrapper',
-)
-
-register(
-    id='swm/ReacherDMControl-v0',
-    entry_point='stable_worldmodel.envs.dmcontrol.reacher:ReacherDMControlWrapper',
-)
-
-register(
-    id='swm/WalkerDMControl-v0',
-    entry_point='stable_worldmodel.envs.dmcontrol.walker:WalkerDMControlWrapper',
-)
-
-register(
-    id='swm/AcrobotDMControl-v0',
-    entry_point='stable_worldmodel.envs.dmcontrol.acrobot:AcrobotDMControlWrapper',
-)
-
-register(
-    id='swm/PendulumDMControl-v0',
-    entry_point='stable_worldmodel.envs.dmcontrol.pendulum:PendulumDMControlWrapper',
-)
-
-register(
-    id='swm/CartpoleDMControl-v0',
-    entry_point='stable_worldmodel.envs.dmcontrol.cartpole:CartpoleDMControlWrapper',
-)
-
-register(
-    id='swm/BallInCupDMControl-v0',
-    entry_point='stable_worldmodel.envs.dmcontrol.ball_in_cup:BallInCupDMControlWrapper',
-)
-
-register(
-    id='swm/FingerDMControl-v0',
-    entry_point='stable_worldmodel.envs.dmcontrol.finger:FingerDMControlWrapper',
-)
-
-register(
-    id='swm/ManipulatorDMControl-v0',
-    entry_point='stable_worldmodel.envs.dmcontrol.manipulator:ManipulatorDMControlWrapper',
-)
-
-register(
-    id='swm/QuadrupedDMControl-v0',
-    entry_point='stable_worldmodel.envs.dmcontrol.quadruped:QuadrupedDMControlWrapper',
-)
+for _swm_id in [
+    'swm/HumanoidDMControl-v0',
+    'swm/CheetahDMControl-v0',
+    'swm/HopperDMControl-v0',
+    'swm/ReacherDMControl-v0',
+    'swm/WalkerDMControl-v0',
+    'swm/AcrobotDMControl-v0',
+    'swm/PendulumDMControl-v0',
+    'swm/CartpoleDMControl-v0',
+    'swm/BallInCupDMControl-v0',
+    'swm/FingerDMControl-v0',
+    'swm/ManipulatorDMControl-v0',
+    'swm/QuadrupedDMControl-v0',
+]:
+    register(
+        id=_swm_id,
+        entry_point='stable_worldmodel.envs.snv:SnvEnv',
+        kwargs={'env_name': _swm_id},
+    )
 
 register(
     id='swm/Piecewise-v0',

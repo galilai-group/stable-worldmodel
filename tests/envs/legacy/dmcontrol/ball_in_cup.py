@@ -4,34 +4,35 @@ import tempfile
 import numpy as np
 from dm_control import mjcf
 from dm_control.rl import control
-from dm_control.suite import acrobot
+from dm_control.suite import ball_in_cup
 from dm_control.suite.wrappers import action_scale
 
 from stable_worldmodel import spaces as swm_space
-from stable_worldmodel.envs.dmcontrol.dmcontrol import DMControlWrapper
+from .dmcontrol import DMControlWrapper
 
 
-_DEFAULT_TIME_LIMIT = 10
+_DEFAULT_TIME_LIMIT = 20  # (seconds)
+_CONTROL_TIMESTEP = 0.02
 
-_SMALL_TARGET = 0.2
 
-
-class AcrobotDMControlWrapper(DMControlWrapper):
+class BallInCupDMControlWrapper(DMControlWrapper):
     def __init__(self, seed=None, environment_kwargs=None, render_mode=None):
-        xml, assets = acrobot.get_model_and_assets()
+        xml, assets = ball_in_cup.get_model_and_assets()
         xml = xml.replace(b'file="./common/', b'file="common/')
-        suite_dir = os.path.dirname(acrobot.__file__)  # .../dm_control/suite
+        suite_dir = os.path.dirname(
+            ball_in_cup.__file__
+        )  # .../dm_control/suite
         self._mjcf_model = mjcf.from_xml_string(
             xml,
             model_dir=suite_dir,
             assets=assets or {},
         )
         self.compile_model(seed=seed, environment_kwargs=environment_kwargs)
-        super().__init__(self.env, 'acrobot')
+        super().__init__(self.env, 'ball_in_cup')
         self.variation_space = swm_space.Dict(
             {
                 'agent': swm_space.Dict(
-                    {
+                    {  # cup
                         'color': swm_space.Box(
                             low=0.0,
                             high=1.0,
@@ -41,23 +42,39 @@ class AcrobotDMControlWrapper(DMControlWrapper):
                                 [0.7, 0.5, 0.3], dtype=np.float64
                             ),
                         ),
-                        'upper_arm_density': swm_space.Box(
+                        'density': swm_space.Box(
                             low=500,
                             high=1500,
                             shape=(1,),
                             dtype=np.float32,
                             init_value=np.array([1000], dtype=np.float32),
                         ),
-                        'lower_arm_density': swm_space.Box(
+                    }
+                ),
+                'ball': swm_space.Dict(
+                    {  # ball
+                        'color': swm_space.Box(
+                            low=0.0,
+                            high=1.0,
+                            shape=(3,),
+                            dtype=np.float64,
+                            init_value=np.array(
+                                [0.7, 0.5, 0.3], dtype=np.float64
+                            ),
+                        ),
+                        'density': swm_space.Box(
                             low=500,
                             high=1500,
                             shape=(1,),
                             dtype=np.float32,
                             init_value=np.array([1000], dtype=np.float32),
                         ),
-                        # TODO lock upper arm joint (by default it is unlocked 1)
-                        'upper_arm_locked': swm_space.Discrete(
-                            2, init_value=1
+                        'size': swm_space.Box(
+                            low=0.01,
+                            high=0.05,
+                            shape=(1,),
+                            dtype=np.float32,
+                            init_value=np.array([0.025], dtype=np.float32),
                         ),
                     }
                 ),
@@ -116,6 +133,9 @@ class AcrobotDMControlWrapper(DMControlWrapper):
                         ),  # 0: box, 1: sphere
                     }
                 ),
+                'rendering': swm_space.Dict(
+                    {'render_target': swm_space.Discrete(2, init_value=0)}
+                ),
                 'light': swm_space.Dict(
                     {
                         'intensity': swm_space.Box(
@@ -149,6 +169,16 @@ class AcrobotDMControlWrapper(DMControlWrapper):
         )
         self.set_gravity([desired_gx, desired_gy, desired_gz])
 
+    def eval_state(self):
+        """Returns True if the ball is currently in the cup."""
+        return bool(self.env.physics.in_target())
+
+    @property
+    def info(self):
+        info = super().info
+        info['success'] = float(self.eval_state())
+        return info
+
     def compile_model(self, seed=None, environment_kwargs=None):
         """Compile the MJCF model into DMControl env."""
         assert self._mjcf_model is not None, 'No MJCF model to compile!'
@@ -156,14 +186,18 @@ class AcrobotDMControlWrapper(DMControlWrapper):
         mjcf.export_with_assets(
             self._mjcf_model,
             self._mjcf_tempdir.name,
-            out_file_name='acrobot.xml',
+            out_file_name='ball_in_cup.xml',
         )
-        xml_path = os.path.join(self._mjcf_tempdir.name, 'acrobot.xml')
-        physics = acrobot.Physics.from_xml_path(xml_path)
-        task = acrobot.Balance(sparse=True, random=seed)
+        xml_path = os.path.join(self._mjcf_tempdir.name, 'ball_in_cup.xml')
+        physics = ball_in_cup.Physics.from_xml_path(xml_path)
+        task = ball_in_cup.BallInCup(random=seed)
         environment_kwargs = environment_kwargs or {}
         env = control.Environment(
-            physics, task, time_limit=_DEFAULT_TIME_LIMIT, **environment_kwargs
+            physics,
+            task,
+            control_timestep=_CONTROL_TIMESTEP,
+            time_limit=_DEFAULT_TIME_LIMIT,
+            **environment_kwargs,
         )
         env = action_scale.Wrapper(env, minimum=-1.0, maximum=1.0)
         self.env = env
@@ -201,7 +235,7 @@ class AcrobotDMControlWrapper(DMControlWrapper):
         grid_texture.rgb1 = self.variation_space['floor']['color'].value[0]
         grid_texture.rgb2 = self.variation_space['floor']['color'].value[1]
 
-        # Modify agent (acrobot) color via material
+        # Modify agent (cup) color via material
         agent_color_changed = False
 
         desired_rgb = np.asarray(
@@ -222,37 +256,51 @@ class AcrobotDMControlWrapper(DMControlWrapper):
 
         mass_changed = False
 
-        # Modify upper arm density
-        upper_arm_geom = mjcf_model.find('geom', 'upper_arm')
+        # Modify cup density
+        cup_part_0_geom = mjcf_model.find('geom', 'cup_part_0')
+        cup_part_1_geom = mjcf_model.find('geom', 'cup_part_1')
+        cup_part_2_geom = mjcf_model.find('geom', 'cup_part_2')
+        cup_part_3_geom = mjcf_model.find('geom', 'cup_part_3')
+        cup_part_4_geom = mjcf_model.find('geom', 'cup_part_4')
         base = (
-            upper_arm_geom.density
-            if upper_arm_geom.density is not None
+            cup_part_0_geom.density
+            if cup_part_0_geom.density is not None
             else 1000.0
         )
         desired_density = float(
-            np.asarray(
-                self.variation_space['agent']['upper_arm_density'].value
-            ).reshape(-1)[0]
+            np.asarray(self.variation_space['agent']['density'].value).reshape(
+                -1
+            )[0]
         )
         if not np.allclose(base, desired_density):
             mass_changed = True
-        upper_arm_geom.density = desired_density
+        cup_part_0_geom.density = desired_density
+        cup_part_1_geom.density = desired_density
+        cup_part_2_geom.density = desired_density
+        cup_part_3_geom.density = desired_density
+        cup_part_4_geom.density = desired_density
 
-        # Modify lower arm density
-        lower_arm_geom = mjcf_model.find('geom', 'lower_arm')
-        base = (
-            lower_arm_geom.density
-            if lower_arm_geom.density is not None
-            else 1000.0
-        )
+        # Modify ball density
+        ball_geom = mjcf_model.find('geom', 'ball')
+        base = ball_geom.density if ball_geom.density is not None else 1000.0
         desired_density = float(
-            np.asarray(
-                self.variation_space['agent']['lower_arm_density'].value
-            ).reshape(-1)[0]
+            np.asarray(self.variation_space['ball']['density'].value).reshape(
+                -1
+            )[0]
         )
         if not np.allclose(base, desired_density):
             mass_changed = True
-        lower_arm_geom.density = desired_density
+        ball_geom.density = desired_density
+
+        # Modify ball size
+        desired_size = float(
+            np.asarray(self.variation_space['ball']['size'].value).reshape(-1)[
+                0
+            ]
+        )
+        if not np.allclose(ball_geom.size[0], desired_size):
+            mass_changed = True
+        ball_geom.size = [desired_size]
 
         # Modify light intensity if a global light exists.
         light_changed = False
@@ -269,22 +317,23 @@ class AcrobotDMControlWrapper(DMControlWrapper):
         target_changed = False
 
         target_site = mjcf_model.find('site', 'target')
-        target_mat = mjcf_model.find('material', 'target')
 
-        assert target_site is not None, "Expected geom named 'target'"
-        assert target_mat is not None, "Expected material named 'target'"
+        assert target_site is not None, "Expected site named 'target'"
 
         # ----- Color -----
         desired_rgb = np.asarray(
             self.variation_space['target']['color'].value, dtype=np.float32
         ).reshape(3)
         desired_rgba = np.concatenate([desired_rgb, [1.0]], axis=0)
+        if self.variation_space['rendering']['render_target'].value == 0:
+            # If not rendering target, make it transparent
+            desired_rgba[3] = 0.0
 
-        if target_mat.rgba is None or not np.allclose(
-            target_mat.rgba, desired_rgba
+        if target_site.rgba is None or not np.allclose(
+            target_site.rgba, desired_rgba
         ):
             target_changed = True
-        target_mat.rgba = desired_rgba
+        target_site.rgba = desired_rgba
 
         # ----- Shape -----
         # 0 = box, 1 = sphere
@@ -292,13 +341,10 @@ class AcrobotDMControlWrapper(DMControlWrapper):
 
         if shape_id == 0:
             desired_type = 'box'
-            desired_size = np.array(
-                [_SMALL_TARGET, _SMALL_TARGET, _SMALL_TARGET], dtype=np.float32
-            )
         else:
             desired_type = 'sphere'
-            desired_size = np.array([_SMALL_TARGET], dtype=np.float32)
 
+        desired_size = np.array([0.05, 0.006, 0.05], dtype=np.float32)
         if target_site.type != desired_type:
             target_changed = True
         target_site.type = desired_type
@@ -317,7 +363,7 @@ class AcrobotDMControlWrapper(DMControlWrapper):
 
 
 if __name__ == '__main__':
-    env = AcrobotDMControlWrapper(seed=0)
+    env = BallInCupDMControlWrapper(seed=0)
     obs, info = env.reset()
     print('obs shape:', obs.shape)
     print('info:', info)

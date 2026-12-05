@@ -26,7 +26,7 @@ dependencies = [
   "rich",
   "hydra-core",
   "typing-extensions>=4.5",
-  "stable-envs @ git+https://github.com/galilai-group/stable-envs@32255a14b76812e033ffc7b516184361ee18967b",
+  "stable-envs @ git+https://github.com/galilai-group/stable-envs@73fd268bd96e0bd4bac30fd9d5da24306473a6db",
 ]
 
 [project.scripts]
@@ -52,7 +52,7 @@ data = [
 ]
 
 env = [
-    "stable-envs[pusht,navigation,classic] @ git+https://github.com/galilai-group/stable-envs@32255a14b76812e033ffc7b516184361ee18967b",
+    "stable-envs[pusht,navigation,classic,dmcontrol] @ git+https://github.com/galilai-group/stable-envs@73fd268bd96e0bd4bac30fd9d5da24306473a6db",
     "pygame",
     "pymunk",
     "shapely",
@@ -60,8 +60,6 @@ env = [
     "minigrid",
     "gymnasium[all]",
     "gymnasium-robotics",
-    # gymnasium-robotics 1.4.2 fails its joint-type checks with MuJoCo 3.12.
-    "mujoco<3.12",
     "opencv-python-headless",
     "stable_baselines3>=2.0.0",
     "craftax>=1.5.0",

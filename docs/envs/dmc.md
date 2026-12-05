@@ -20,6 +20,21 @@ world = swm.World('swm/CheetahDMControl-v0', num_envs=4)
 world = swm.World('swm/CheetahDMControl-v0', num_envs=4, task='run-backward')
 ```
 
+These environments run on [stable-envs](https://github.com/galilai-group/stable-envs), which keeps dm_control's physics, rewards, observations and resets and steps all the envs of a `World` as one batch. Install it with the `env` extra. Physics runs on the CPU by default; pass `device='cuda'` to keep the state and the frames on the GPU. Frames are drawn at 224x224 and resized to `image_shape`.
+
+The info dict has the flat `observation`, `qpos`, `qvel`, `score` (the summed reward divided by 1000), `success` (NaN for tasks without a success condition) and the task values that some environments add, for example `speed` and `torso_height` for Cheetah. Policies can read the same values for all envs at once from `policy.state` (for example `policy.state.observation`).
+
+These reset options apply to all envs:
+
+| Option | Description |
+|--------|-------------|
+| `variation` | Variation leaves or groups to sample, or `['all']` |
+| `variation_values` | Values of variation leaves |
+| `state` | `qpos` and `qvel`, concatenated, to start the episode from |
+| `target_qpos` | Reacher `qpos_match` task: target joint angles, `(2,)` or `(num_envs, 2)`. A reset without it keeps the target of each env |
+
+The `environment_kwargs` argument is accepted and has no effect.
+
 ### Available Environments
 
 | Environment | Environment ID | Task |
@@ -75,7 +90,7 @@ world = swm.World('swm/HumanoidDMControl-v0', num_envs=4, task='run')
 | `agent.color` | Box(0, 1, shape=(3,)) | Humanoid body RGB color |
 | `agent.torso_density` | Box(500, 1500, shape=(1,)) | Torso geom density |
 | `agent.right_lower_arm_density` | Box(500, 1500, shape=(1,)) | Right lower arm geom density |
-| `agent.left_knee_locked` | Discrete(2) | Whether the left knee joint is locked |
+| `agent.left_knee_locked` | Discrete(2) | Whether the left knee joint is locked. No effect |
 | `floor.friction` | Box(0, 1, shape=(1,)) | Floor friction coefficient |
 | `floor.color` | Box(0, 1, shape=(2, 3)) | Checkerboard floor colors |
 | `light.intensity` | Box(0, 1, shape=(1,)) | Scene lighting intensity |
@@ -128,7 +143,7 @@ world = swm.World('swm/CheetahDMControl-v0', num_envs=4, task='run-backward')
 | `agent.color` | Box(0, 1, shape=(3,)) | Cheetah body RGB color |
 | `agent.torso_density` | Box(500, 1500, shape=(1,)) | Torso geom density |
 | `agent.back_foot_density` | Box(500, 1500, shape=(1,)) | Back foot geom density |
-| `agent.back_foot_locked` | Discrete(2) | Whether the back foot joint is locked |
+| `agent.back_foot_locked` | Discrete(2) | Whether the back foot joint is locked. No effect |
 | `floor.friction` | Box(0, 1, shape=(1,)) | Floor friction coefficient |
 | `floor.color` | Box(0, 1, shape=(2, 3)) | Checkerboard floor colors |
 | `light.intensity` | Box(0, 1, shape=(1,)) | Scene lighting intensity |
@@ -177,7 +192,7 @@ world = swm.World('swm/HopperDMControl-v0', num_envs=4, task='hop-backward')
 | `agent.color` | Box(0, 1, shape=(3,)) | Hopper body RGB color |
 | `agent.torso_density` | Box(500, 1500, shape=(1,)) | Torso geom density |
 | `agent.foot_density` | Box(500, 1500, shape=(1,)) | Foot geom density |
-| `agent.foot_locked` | Discrete(2) | Whether the foot joint is locked |
+| `agent.foot_locked` | Discrete(2) | Whether the foot joint is locked. No effect |
 | `floor.friction` | Box(0, 1, shape=(1,)) | Floor friction coefficient |
 | `floor.color` | Box(0, 1, shape=(2, 3)) | Checkerboard floor colors |
 | `light.intensity` | Box(0, 1, shape=(1,)) | Scene lighting intensity |
@@ -224,7 +239,7 @@ world = swm.World('swm/ReacherDMControl-v0', num_envs=4, task='easy')
 | `agent.color` | Box(0, 1, shape=(3,)) | Reacher arm RGB color |
 | `agent.arm_density` | Box(500, 1500, shape=(1,)) | Arm geom density |
 | `agent.finger_density` | Box(500, 1500, shape=(1,)) | Finger geom density |
-| `agent.finger_locked` | Discrete(2) | Whether the finger joint is locked |
+| `agent.finger_locked` | Discrete(2) | Whether the finger joint is locked. No effect |
 | `target.color` | Box(0, 1, shape=(3,)) | Target RGB color |
 | `target.shape` | Discrete(2) | Target shape (0: box, 1: sphere) |
 | `rendering.render_target` | Discrete(2) | Whether to render the target (0: hidden, 1: visible) |
@@ -278,7 +293,7 @@ world = swm.World('swm/WalkerDMControl-v0', num_envs=4, task='run')
 | `agent.color` | Box(0, 1, shape=(3,)) | Walker body RGB color |
 | `agent.torso_density` | Box(500, 1500, shape=(1,)) | Torso geom density |
 | `agent.left_foot_density` | Box(500, 1500, shape=(1,)) | Left foot geom density |
-| `agent.right_knee_locked` | Discrete(2) | Whether the right knee joint is locked |
+| `agent.right_knee_locked` | Discrete(2) | Whether the right knee joint is locked. No effect |
 | `floor.friction` | Box(0, 1, shape=(1,)) | Floor friction coefficient |
 | `floor.color` | Box(0, 1, shape=(2, 3)) | Checkerboard floor colors |
 | `floor.rotation_y` | Box(-10, 10, shape=(1,)) | Floor rotation around Y axis (degrees) |
@@ -325,7 +340,7 @@ world = swm.World('swm/QuadrupedDMControl-v0', num_envs=4, task='run')
 | `agent.color` | Box(0, 1, shape=(3,)) | Quadruped body RGB color |
 | `agent.torso_density` | Box(500, 1500, shape=(1,)) | Torso geom density |
 | `agent.foot_back_left_density` | Box(500, 1500, shape=(1,)) | Back left foot geom density |
-| `agent.knee_back_left_locked` | Discrete(2) | Whether the back left knee joint is locked |
+| `agent.knee_back_left_locked` | Discrete(2) | Whether the back left knee joint is locked. No effect |
 | `floor.friction` | Box(0, 1, shape=(1,)) | Floor friction coefficient |
 | `floor.color` | Box(0, 1, shape=(2, 3)) | Checkerboard floor colors |
 | `light.intensity` | Box(0, 1, shape=(1,)) | Scene lighting intensity |
@@ -361,11 +376,11 @@ world = swm.World('swm/AcrobotDMControl-v0', num_envs=4)
 | Factor | Type | Description |
 |--------|------|-------------|
 | `agent.color` | Box(0, 1, shape=(3,)) | Acrobot body RGB color |
-| `agent.upper_arm_density` | Box(500, 1500, shape=(1,)) | Upper arm geom density |
-| `agent.lower_arm_density` | Box(500, 1500, shape=(1,)) | Lower arm geom density |
-| `agent.upper_arm_locked` | Discrete(2) | Whether the upper arm joint is locked |
-| `target.color` | Box(0, 1, shape=(3,)) | Target RGB color |
-| `target.shape` | Discrete(2) | Target shape (0: box, 1: sphere) |
+| `agent.upper_arm_density` | Box(500, 1500, shape=(1,)) | Upper arm geom density. No effect |
+| `agent.lower_arm_density` | Box(500, 1500, shape=(1,)) | Lower arm geom density. No effect |
+| `agent.upper_arm_locked` | Discrete(2) | Whether the upper arm joint is locked. No effect |
+| `target.color` | Box(0, 1, shape=(3,)) | Target RGB color. No effect |
+| `target.shape` | Discrete(2) | Target shape (0: box, 1: sphere). No effect |
 | `floor.color` | Box(0, 1, shape=(2, 3)) | Checkerboard floor colors |
 | `light.intensity` | Box(0, 1, shape=(1,)) | Scene lighting intensity |
 
@@ -398,9 +413,9 @@ world = swm.World('swm/PendulumDMControl-v0', num_envs=4)
 | Factor | Type | Description |
 |--------|------|-------------|
 | `agent.color` | Box(0, 1, shape=(3,)) | Pendulum body RGB color |
-| `agent.pole_density` | Box(500, 1500, shape=(1,)) | Pole geom density |
-| `agent.mass_density` | Box(500, 1500, shape=(1,)) | Tip mass geom density |
-| `agent.mass_shape` | Discrete(2) | Tip mass shape (0: box, 1: sphere) |
+| `agent.pole_density` | Box(500, 1500, shape=(1,)) | Pole geom density. No effect |
+| `agent.mass_density` | Box(500, 1500, shape=(1,)) | Tip mass geom density. No effect |
+| `agent.mass_shape` | Discrete(2) | Tip mass shape (0: box, 1: sphere). No effect |
 | `floor.color` | Box(0, 1, shape=(2, 3)) | Checkerboard floor colors |
 | `light.intensity` | Box(0, 1, shape=(1,)) | Scene lighting intensity |
 
@@ -436,8 +451,8 @@ world = swm.World('swm/CartpoleDMControl-v0', num_envs=4)
 |--------|------|-------------|
 | `agent.color` | Box(0, 1, shape=(3,)) | Cartpole body RGB color |
 | `agent.cart_mass` | Box(0.5, 1.5, shape=(1,)) | Cart geom mass |
-| `agent.pole_density` | Box(500, 1500, shape=(1,)) | Pole geom density |
-| `agent.cart_shape` | Discrete(2) | Cart shape (0: box, 1: sphere) |
+| `agent.pole_density` | Box(500, 1500, shape=(1,)) | Pole geom density. No effect |
+| `agent.cart_shape` | Discrete(2) | Cart shape (0: box, 1: sphere). No effect |
 | `floor.color` | Box(0, 1, shape=(2, 3)) | Checkerboard floor colors |
 | `light.intensity` | Box(0, 1, shape=(1,)) | Scene lighting intensity |
 
@@ -473,12 +488,12 @@ world = swm.World('swm/BallInCupDMControl-v0', num_envs=4)
 |--------|------|-------------|
 | `agent.color` | Box(0, 1, shape=(3,)) | Cup RGB color |
 | `agent.density` | Box(500, 1500, shape=(1,)) | Cup geom density |
-| `ball.color` | Box(0, 1, shape=(3,)) | Ball RGB color |
+| `ball.color` | Box(0, 1, shape=(3,)) | Ball RGB color. No effect |
 | `ball.density` | Box(500, 1500, shape=(1,)) | Ball geom density |
 | `ball.size` | Box(0.01, 0.05, shape=(1,)) | Ball radius |
-| `target.color` | Box(0, 1, shape=(3,)) | Target RGB color |
-| `target.shape` | Discrete(2) | Target shape (0: box, 1: sphere) |
-| `rendering.render_target` | Discrete(2) | Whether to render the target (0: hidden, 1: visible) |
+| `target.color` | Box(0, 1, shape=(3,)) | Target RGB color. No effect |
+| `target.shape` | Discrete(2) | Target shape (0: box, 1: sphere). No effect |
+| `rendering.render_target` | Discrete(2) | Whether to render the target (0: hidden, 1: visible). No effect |
 | `floor.color` | Box(0, 1, shape=(2, 3)) | Checkerboard floor colors |
 | `light.intensity` | Box(0, 1, shape=(1,)) | Scene lighting intensity |
 
@@ -529,9 +544,9 @@ world = swm.World('swm/FingerDMControl-v0', num_envs=4, task='spin')
 | `spinner.color` | Box(0, 1, shape=(3,)) | Spinner RGB color |
 | `spinner.density` | Box(500, 1500, shape=(1,)) | Spinner geom density |
 | `spinner.friction` | Box(0, 1, shape=(1,)) | Spinner hinge friction loss |
-| `target.color` | Box(0, 1, shape=(3,)) | Target RGB color |
+| `target.color` | Box(0, 1, shape=(3,)) | Target RGB color. No effect in the `spin` task |
 | `target.shape` | Discrete(2) | Target shape (0: box, 1: sphere) |
-| `rendering.render_target` | Discrete(2) | Whether to render the target (0: hidden, 1: visible) |
+| `rendering.render_target` | Discrete(2) | Whether to render the target (0: hidden, 1: visible). No effect in the `spin` task |
 | `floor.color` | Box(0, 1, shape=(2, 3)) | Checkerboard floor colors |
 | `light.intensity` | Box(0, 1, shape=(1,)) | Scene lighting intensity |
 
@@ -566,7 +581,7 @@ world = swm.World('swm/ManipulatorDMControl-v0', num_envs=4)
 | `agent.color` | Box(0, 1, shape=(3,)) | Manipulator body RGB color |
 | `agent.upper_arm_density` | Box(500, 1500, shape=(1,)) | Upper arm geom density |
 | `agent.hand_density` | Box(500, 1500, shape=(1,)) | Hand geom density |
-| `agent.upper_arm_length` | Box(500, 1500, shape=(1,)) | Upper arm length |
+| `agent.upper_arm_length` | Box(500, 1500, shape=(1,)) | Upper arm length. No effect |
 | `target.color` | Box(0, 1, shape=(3,)) | Target RGB color |
 | `target.shape` | Discrete(2) | Target shape (0: box, 1: sphere) |
 | `rendering.render_target` | Discrete(2) | Whether to render the target (0: hidden, 1: visible) |
@@ -608,7 +623,7 @@ import os
 os.environ['MUJOCO_GL'] = 'egl'
 
 import stable_worldmodel as swm
-from stable_worldmodel.envs.dmcontrol import ExpertPolicy
+from stable_worldmodel.policy import DMCExpertPolicy
 
 world = swm.World(
     'swm/CheetahDMControl-v0',
@@ -617,7 +632,7 @@ world = swm.World(
     max_episode_steps=500,
 )
 world.set_policy(
-    ExpertPolicy(
+    DMCExpertPolicy(
         ckpt_path='path/to/dmc/cheetah/expert_policy.zip',
         vec_normalize_path='path/to/dmc/cheetah/vec_normalize.pkl',
         device='cuda',
@@ -629,10 +644,12 @@ world.evaluate(episodes=4, seed=0, video='./')
 
 ### API Reference
 
-::: stable_worldmodel.envs.dmcontrol.ExpertPolicy
+`stable_worldmodel.envs.dmcontrol.ExpertPolicy` is the same class.
+
+::: stable_worldmodel.policy.DMCExpertPolicy
     options:
         heading_level: 4
         members: false
         show_source: false
 
-::: stable_worldmodel.envs.dmcontrol.ExpertPolicy.get_action
+::: stable_worldmodel.policy.DMCExpertPolicy.get_action

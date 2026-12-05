@@ -4,42 +4,62 @@ import tempfile
 import numpy as np
 from dm_control import mjcf
 from dm_control.rl import control
-from dm_control.suite import hopper
+from dm_control.suite import walker
 from dm_control.suite.wrappers import action_scale
 
 from stable_worldmodel import spaces as swm_space
-from stable_worldmodel.envs.dmcontrol.custom_tasks.hopper import (
-    CustomHopper,
-    Physics,
+from .custom_tasks.walker import (
+    CustomPlanarWalker,
 )
-from stable_worldmodel.envs.dmcontrol.dmcontrol import DMControlWrapper
+from .dmcontrol import DMControlWrapper
 
 
-_CONTROL_TIMESTEP = 0.02
-_DEFAULT_TIME_LIMIT = 20
+_CONTROL_TIMESTEP = 0.025
+_DEFAULT_TIME_LIMIT = 25
 
-_TASKS = ('stand', 'hop', 'hop-backward', 'flip', 'flip-backward')
+_TASKS = (
+    'stand',
+    'walk',
+    'run',
+    'walk-backward',
+    'arabesque',
+    'lie_down',
+    'legs_up',
+    'flip',
+)
+
+_TASK_MOVE_SPEEDS = {
+    'stand': 0,
+    'walk': 1,
+    'run': 8,
+    'walk-backward': 1,
+    'arabesque': 0,
+    'lie_down': 0,
+    'legs_up': 0,
+    'flip': 0,
+}
 
 
-class HopperDMControlWrapper(DMControlWrapper):
+class WalkerDMControlWrapper(DMControlWrapper):
     def __init__(
-        self, task='hop', seed=None, environment_kwargs=None, render_mode=None
+        self, task='walk', seed=None, environment_kwargs=None, render_mode=None
     ):
         if task not in _TASKS:
             raise ValueError(
                 f"Unknown task '{task}'. Must be one of {list(_TASKS)}"
             )
         self._task = task
-        xml, assets = hopper.get_model_and_assets()
+        self._move_speed = _TASK_MOVE_SPEEDS[task]
+        xml, assets = walker.get_model_and_assets()
         xml = xml.replace(b'file="./common/', b'file="common/')
-        suite_dir = os.path.dirname(hopper.__file__)  # .../dm_control/suite
+        suite_dir = os.path.dirname(walker.__file__)  # .../dm_control/suite
         self._mjcf_model = mjcf.from_xml_string(
             xml,
             model_dir=suite_dir,
             assets=assets or {},
         )
         self.compile_model(seed=seed, environment_kwargs=environment_kwargs)
-        super().__init__(self.env, 'hopper')
+        super().__init__(self.env, 'walker')
         self.variation_space = swm_space.Dict(
             {
                 'agent': swm_space.Dict(
@@ -60,15 +80,17 @@ class HopperDMControlWrapper(DMControlWrapper):
                             dtype=np.float32,
                             init_value=np.array([1000], dtype=np.float32),
                         ),
-                        'foot_density': swm_space.Box(
+                        'left_foot_density': swm_space.Box(
                             low=500,
                             high=1500,
                             shape=(1,),
                             dtype=np.float32,
                             init_value=np.array([1000], dtype=np.float32),
                         ),
-                        # TODO lock foot joint (by default it is unlocked 1)
-                        'foot_locked': swm_space.Discrete(2, init_value=1),
+                        # TODO lock right knee joint (by default it is unlocked 1)
+                        'right_knee_locked': swm_space.Discrete(
+                            2, init_value=1
+                        ),
                     }
                 ),
                 'gravity': swm_space.Dict(
@@ -115,6 +137,13 @@ class HopperDMControlWrapper(DMControlWrapper):
                                 dtype=np.float64,
                             ),
                         ),
+                        'rotation_y': swm_space.Box(
+                            low=-10.0,
+                            high=10.0,
+                            shape=(1,),
+                            dtype=np.float64,
+                            init_value=np.array([0.0], dtype=np.float64),
+                        ),
                     }
                 ),
                 'light': swm_space.Dict(
@@ -153,9 +182,21 @@ class HopperDMControlWrapper(DMControlWrapper):
     @property
     def info(self):
         info = super().info
-        info['speed'] = float(self.env.physics.speed())
-        info['height'] = float(self.env.physics.height())
-        info['angmomentum'] = float(self.env.physics.angmomentum())
+        info['speed'] = float(self.env.physics.horizontal_velocity())
+        info['torso_height'] = float(self.env.physics.torso_height())
+        info['torso_upright'] = float(self.env.physics.torso_upright())
+        info['left_foot_height'] = float(
+            self.env.physics.named.data.xpos['left_foot', 'z']
+        )
+        info['right_foot_height'] = float(
+            self.env.physics.named.data.xpos['right_foot', 'z']
+        )
+        info['left_thigh_height'] = float(
+            self.env.physics.named.data.xpos['left_thigh', 'z']
+        )
+        info['right_thigh_height'] = float(
+            self.env.physics.named.data.xpos['right_thigh', 'z']
+        )
         return info
 
     def compile_model(self, seed=None, environment_kwargs=None):
@@ -165,11 +206,13 @@ class HopperDMControlWrapper(DMControlWrapper):
         mjcf.export_with_assets(
             self._mjcf_model,
             self._mjcf_tempdir.name,
-            out_file_name='hopper.xml',
+            out_file_name='walker.xml',
         )
-        xml_path = os.path.join(self._mjcf_tempdir.name, 'hopper.xml')
-        physics = Physics.from_xml_path(xml_path)
-        task = CustomHopper(goal=self._task, random=seed)
+        xml_path = os.path.join(self._mjcf_tempdir.name, 'walker.xml')
+        physics = walker.Physics.from_xml_path(xml_path)
+        task = CustomPlanarWalker(
+            goal=self._task, move_speed=self._move_speed, random=seed
+        )
         environment_kwargs = environment_kwargs or {}
         env = control.Environment(
             physics,
@@ -214,7 +257,7 @@ class HopperDMControlWrapper(DMControlWrapper):
         grid_texture.rgb1 = self.variation_space['floor']['color'].value[0]
         grid_texture.rgb2 = self.variation_space['floor']['color'].value[1]
 
-        # Modify agent (hopper) color via material
+        # Modify agent (walker) color via material
         agent_color_changed = False
 
         desired_rgb = np.asarray(
@@ -258,6 +301,19 @@ class HopperDMControlWrapper(DMControlWrapper):
         friction_changed = not np.allclose(current_friction, new_friction)
         floor_geom.friction = new_friction
 
+        # Modify floor rotation
+        floor_orientation_changed = False
+        desired_angle = np.deg2rad(
+            self.variation_space['floor']['rotation_y'].value[0]
+        )
+        c = np.cos(desired_angle)
+        s = np.sin(desired_angle)
+        # rotate around y axis
+        desired_zaxis = np.array([s, 0.0, c], dtype=np.float32)
+        if not np.allclose(floor_geom.zaxis, desired_zaxis):
+            floor_orientation_changed = True
+        floor_geom.zaxis = desired_zaxis
+
         mass_changed = False
         # Modify torso density
         torso_geom = mjcf_model.find('geom', 'torso')
@@ -272,11 +328,11 @@ class HopperDMControlWrapper(DMControlWrapper):
         torso_geom.density = desired_density
 
         # Modify foot density
-        foot_geom = mjcf_model.find('geom', 'foot')
+        foot_geom = mjcf_model.find('geom', 'left_foot')
         base = foot_geom.density if foot_geom.density is not None else 1000.0
         desired_density = float(
             np.asarray(
-                self.variation_space['agent']['foot_density'].value
+                self.variation_space['agent']['left_foot_density'].value
             ).reshape(-1)[0]
         )
         if not np.allclose(base, desired_density):
@@ -285,7 +341,7 @@ class HopperDMControlWrapper(DMControlWrapper):
 
         # Modify light intensity if a global light exists.
         light_changed = False
-        light = mjcf_model.find('light', 'top')
+        light = mjcf_model.find('light', 'light')
         desired_diffuse = self.variation_space['light']['intensity'].value[
             0
         ] * np.ones((3), dtype=np.float32)
@@ -301,13 +357,14 @@ class HopperDMControlWrapper(DMControlWrapper):
             or friction_changed
             or mass_changed
             or agent_color_changed
+            or floor_orientation_changed
         ):
             self.mark_dirty()
         return mjcf_model
 
 
 if __name__ == '__main__':
-    env = HopperDMControlWrapper(seed=0)
+    env = WalkerDMControlWrapper(seed=0)
     obs, info = env.reset()
     print('obs shape:', obs.shape)
     print('info:', info)
