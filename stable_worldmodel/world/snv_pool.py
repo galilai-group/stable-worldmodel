@@ -22,7 +22,7 @@ from typing_extensions import deprecated
 from stable_worldmodel.envs.snv import RECORDS, Record
 from stable_worldmodel.wrapper.default import _resolve_resample
 
-_INTERPOLATION = {0: 'nearest', 2: 'bilinear', 3: 'bicubic'}
+_INTERPOLATION = {0: 'nearest-exact', 2: 'bilinear', 3: 'bicubic'}
 
 
 def _numpy(value, batch: int) -> np.ndarray:

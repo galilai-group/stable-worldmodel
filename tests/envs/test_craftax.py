@@ -188,3 +188,20 @@ def test_partial_reset_and_masked_step():
     assert infos['step_idx'][:, 0].tolist() == [1, 0, 1]
     pool.close()
     fresh.close()
+
+
+@pytest.mark.parametrize('shape', [(224, 224), (48, 40)])
+def test_nearest_resize_matches_the_old_frames(shape):
+    env_id = 'swm/CraftaxClassicPixels-v1'
+    kwargs = {'image_shape': shape, 'image_resample': 'nearest'}
+    new = swm.World(env_id, num_envs=2, **kwargs)
+    old = swm.World(_old_id(env_id), num_envs=2, **kwargs)
+    _, a = new.envs.reset(seed=1)
+    _, b = old.envs.reset(seed=1)
+    np.testing.assert_array_equal(a['pixels'], b['pixels'])
+    for action in _actions(env_id, 5, 2):
+        a = new.envs.step(action)[-1]
+        b = old.envs.step(action)[-1]
+        np.testing.assert_array_equal(a['pixels'], b['pixels'])
+    new.close()
+    old.close()
