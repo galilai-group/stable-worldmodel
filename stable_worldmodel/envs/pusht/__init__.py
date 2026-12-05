@@ -1,15 +1,16 @@
-from .env import PushT
+_LAZY = {
+    'PushT': 'env',
+    'PushTDiscrete': 'env_discrete',
+    'WeakPolicy': 'expert_policy',
+}
 
 
 def __getattr__(name):
-    if name == 'WeakPolicy':
-        from .expert_policy import WeakPolicy
+    if name in _LAZY:
+        import importlib
 
-        return WeakPolicy
-    if name == 'PushTDiscrete':
-        from .env_discrete import PushTDiscrete
-
-        return PushTDiscrete
+        module = importlib.import_module(f'{__name__}.{_LAZY[name]}')
+        return getattr(module, name)
     raise AttributeError(name)
 
 

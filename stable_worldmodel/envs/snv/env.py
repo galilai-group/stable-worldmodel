@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import sys
+import warnings
+from collections.abc import Sequence
+
 import gymnasium as gym
 import numpy as np
 
@@ -89,12 +93,12 @@ class SnvEnv(gym.Env):
 
     def render(self):
         frame = self._pool.frames([0])
-        size = self._pool.frame_size
-        if frame.shape[1] != size:
+        shape = self._pool.frame_shape
+        if tuple(frame.shape[1:3]) != shape:
             from torchvision.transforms.v2.functional import resize
 
             chw = frame.permute(0, 3, 1, 2)
-            frame = resize(chw, [size, size], antialias=True)
+            frame = resize(chw, list(shape), antialias=True)
             frame = frame.permute(0, 2, 3, 1)
         return frame[0].cpu().numpy()
 
@@ -104,6 +108,9 @@ class SnvEnv(gym.Env):
     def __getattr__(self, name: str):
         if name.startswith('_'):
             raise AttributeError(name)
+        adapter = self._pool.adapter
+        if name in adapter.exposed:
+            return getattr(adapter, name)
         return getattr(self._pool.state[0], name)
 
     def _observation(self, infos):
@@ -120,7 +127,64 @@ class SnvEnv(gym.Env):
         info = {k: _info_value(infos[k][0][0]) for k in keys}
         if self._pool.env_name is not None:
             info['env_name'] = self._pool.env_name
-        return self._pool.adapter.gym_info(info, phase)
+        return self._pool.adapter.gym_info(info, phase, self._pool.source_info)
 
 
-__all__ = ['SnvEnv']
+def deprecated_module(module: str, use: str) -> None:
+    """Warn that the module ``module`` is deprecated; ``use`` says what to
+    use instead. Call it at the top level of the module."""
+    warnings.warn(
+        f'{module} is deprecated; {use}', DeprecationWarning, stacklevel=3
+    )
+
+
+def deprecated_env(
+    swm_id: str, name: str, params: Sequence[str] = ()
+) -> type[SnvEnv]:
+    """A deprecated env class that makes the stable-envs env of ``swm_id``.
+
+    The class takes the arguments of the old class ``name``: ``params``
+    are the names of its positional arguments, in order, and keyword
+    arguments pass as they are. ``render_mode`` None is ``'rgb_array'``.
+    Each instance warns with a ``DeprecationWarning``.
+
+    Args:
+        swm_id: ``swm/*`` id with a record.
+        name: Name of the old class.
+        params: Names of the old positional arguments, in order.
+    """
+    params = tuple(params)
+
+    def __init__(self, *args, **kwargs):
+        if len(args) > len(params):
+            raise TypeError(
+                f'{name}() takes at most {len(params)} positional '
+                f'arguments ({len(args)} given)'
+            )
+        for key, value in zip(params, args, strict=False):
+            if key in kwargs:
+                raise TypeError(f'{name}() got two values for {key!r}')
+            kwargs[key] = value
+        warnings.warn(
+            f'{name} is deprecated; use gym.make({swm_id!r}) or '
+            f'swm.World({swm_id!r}, ...)',
+            DeprecationWarning,
+            stacklevel=2,
+        )
+        render_mode = kwargs.pop('render_mode', None) or 'rgb_array'
+        SnvEnv.__init__(self, swm_id, render_mode=render_mode, **kwargs)
+
+    module = sys._getframe(1).f_globals.get('__name__', __name__)
+    return type(
+        name,
+        (SnvEnv,),
+        {
+            '__init__': __init__,
+            '__module__': module,
+            '__doc__': f'Deprecated: the ``gym.make({swm_id!r})`` env, '
+            f'with the arguments of the old ``{name}``.',
+        },
+    )
+
+
+__all__ = ['SnvEnv', 'deprecated_env', 'deprecated_module']

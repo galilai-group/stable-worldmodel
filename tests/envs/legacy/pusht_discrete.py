@@ -2,7 +2,7 @@
 
 from gymnasium import spaces
 
-from stable_worldmodel.envs.pusht.env import PushT
+from .pusht import PushT
 from stable_worldmodel.envs.quantizer import PolarQuantizer
 
 
