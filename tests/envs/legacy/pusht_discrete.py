@@ -1,7 +1,9 @@
+"""Old SWM PushTDiscrete, the reference of swm/PushT-Discrete-v1."""
+
 from gymnasium import spaces
 
-from ..quantizer import PolarQuantizer
-from .env import PushT
+from stable_worldmodel.envs.pusht.env import PushT
+from stable_worldmodel.envs.quantizer import PolarQuantizer
 
 
 DEFAULT_VARIATIONS = (

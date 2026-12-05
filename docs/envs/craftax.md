@@ -12,6 +12,8 @@ external_links:
 
 Both versions ship in a **Pixels** variant (rendered RGB tiles) and a **Symbolic** variant (flat feature vector). Episodes terminate on player death.
 
+The four ids run on [stable-envs](https://github.com/galilai-group/stable-envs), which steps upstream Craftax for all the envs of a `World` as one batch. The constructor arguments `seed` and `backend` (`'cpu'` or `'gpu'`) still apply. The Symbolic ids also give `pixels`: stable-envs draws them with the pixel renderer of the game. The variation space has the upstream `EnvParams` fields as `physics.*` leaves.
+
 ```python
 import stable_worldmodel as swm
 
@@ -71,6 +73,7 @@ world = swm.World(
 | `Achievements/<name>` | 0/1 indicator per Crafter achievement (22 keys, e.g. `collect_wood`, `make_iron_pickaxe`) |
 | `discount` | 0 if terminal, else 1 |
 | `env_name` | Environment label |
+| `observation` | The observation of the env |
 
 ---
 
@@ -107,6 +110,7 @@ world = swm.World(
 | `Achievements/<name>` | 0/1 indicator per achievement (69+ keys, including `cast_fireball`, `cast_iceball`, dungeon traversal, ...) |
 | `discount` | 0 if terminal, else 1 |
 | `env_name` | Environment label |
+| `observation` | The observation of the env |
 
 ## Tips
 

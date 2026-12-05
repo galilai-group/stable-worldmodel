@@ -8,12 +8,15 @@ returns :class:`SnvEnv`, a single env over the same pool. Each
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
 import gymnasium as gym
 import numpy as np
 import torch
+
+from stable_worldmodel.envs.quantizer import PolarQuantizer
 
 
 @dataclass(frozen=True)
@@ -33,12 +36,21 @@ class Record:
             the router and returns a ``(num_envs, ...)`` tensor, and any
             other value is a constant.
         source_info: Whether the info of the source library
-            (``env.source_info``) adds info columns.
+            (``env.source_info``) adds info columns. A name of
+            ``observation`` or ``info`` that the source info has is read
+            from it.
+        source_drop: Keys of the source info that are not info columns.
+        info_arrays: Whether the ``gym.make`` env gives scalar info values
+            as 0-d arrays, not Python numbers, as the old env did.
         goal: Whether the ``goal`` info column holds the goal image.
         renames: SWM constructor arguments that stable-envs takes with
             another name.
         variation: SWM constructor arguments that set a variation leaf of
             the stable-envs environment, as ``{argument: leaf}``.
+        convert: SWM constructor arguments that map onto stable-envs by a
+            function. The function takes the value and returns the
+            stable-envs constructor arguments and the ``{leaf: value}``
+            variation that it sets, or raises if stable-envs cannot do it.
         render_size: Frame size that the SWM env drew before ``World``
             resized the frames.
         env_ids: Values of the SWM ``env_id`` argument, each with the
@@ -58,9 +70,14 @@ class Record:
     info: tuple[str, ...] = ()
     names: dict[str, Any] = field(default_factory=dict)
     source_info: bool = False
+    source_drop: tuple[str, ...] = ()
+    info_arrays: bool = False
     goal: bool = False
     renames: dict[str, str] = field(default_factory=dict)
     variation: dict[str, str] = field(default_factory=dict)
+    convert: dict[str, Callable[[Any], tuple[dict, dict]]] = field(
+        default_factory=dict
+    )
     render_size: int = 224
     env_ids: dict[str, dict] = field(default_factory=dict)
     colors: dict[str, tuple] = field(default_factory=dict)
@@ -73,7 +90,9 @@ class Record:
             to install after construction.
 
         Raises:
-            NotImplementedError: If ``render_mode`` is not ``'rgb_array'``.
+            NotImplementedError: If ``render_mode`` is not ``'rgb_array'``,
+                or stable-envs cannot do the value of a ``convert``
+                argument.
             ValueError: If ``env_id`` is not one of ``env_ids``.
         """
         out, variation = {}, {}
@@ -92,6 +111,10 @@ class Record:
                 out.update(self.env_ids[value])
             elif key in self.variation:
                 variation[self.variation[key]] = int(value)
+            elif key in self.convert:
+                more, leaves = self.convert[key](value)
+                out.update(more)
+                variation.update(leaves)
             else:
                 out[self.renames.get(key, key)] = value
         return out, variation
@@ -194,9 +217,49 @@ _MOUNTAIN_CAR_SPACE = _box([0.6, 0.07], [-1.2, -0.07])
 
 _WS = 512
 
-RECORDS: dict[str, Record] = {
-    'swm/PushT-v1': Record(
-        cls='PushT',
+
+def _default_only(name, default):
+    """Convert of an SWM argument that stable-envs has only at ``default``."""
+
+    def convert(value):
+        if value is default or (default is not None and value == default):
+            return {}, {}
+        raise NotImplementedError(
+            f'{name}={value!r}: PushT on stable-envs takes only '
+            f'{name}={default!r}'
+        )
+
+    return convert
+
+
+def _init_value(value):
+    return {}, dict(value or {})
+
+
+def _quantizer(value):
+    if value is None or (
+        isinstance(value, PolarQuantizer)
+        and (value.num_bins_radial, value.num_bins_angular) == (16, 16)
+        and value.max_action_distance == 1.0
+    ):
+        return {}, {}
+    raise NotImplementedError(
+        'PushT-Discrete on stable-envs has fixed polar bins: '
+        'PolarQuantizer(16, 16, max_action_distance=1.0)'
+    )
+
+
+_PUSHT_CONVERT = {
+    'block_cog': _default_only('block_cog', None),
+    'damping': _default_only('damping', None),
+    'relative': _default_only('relative', True),
+    'init_value': _init_value,
+}
+
+
+def _pusht(cls, names=None, convert=None):
+    return Record(
+        cls=cls,
         env_name='PushT',
         observation_space=gym.spaces.Dict(
             {
@@ -224,10 +287,49 @@ RECORDS: dict[str, Record] = {
             'block.position': 'current.body.block.position',
             'block.angle': 'current.body.block.angle',
             'action_scale': 100,
+            **(names or {}),
         },
         source_info=True,
         goal=True,
         renames={'resolution': 'size'},
+        convert={**_PUSHT_CONVERT, **(convert or {})},
+    )
+
+
+def _jax_backend(value):
+    """The stable-envs device of the JAX ``backend`` of old SWM Craftax."""
+    if value is None:
+        return {}, {}
+    device = {'cpu': 'cpu', 'gpu': 'cuda', 'cuda': 'cuda'}.get(value)
+    if device is None:
+        raise NotImplementedError(
+            f'Craftax on stable-envs runs on cpu or cuda, not {value!r}'
+        )
+    return {'device': device}, {}
+
+
+def _craftax(cls, shape, env_name, render_size=None):
+    return Record(
+        cls=cls,
+        env_name=env_name,
+        observation_space=gym.spaces.Box(
+            low=0.0, high=1.0, shape=shape, dtype=np.float32
+        ),
+        observation=('observation',),
+        source_info=True,
+        source_drop=('achievements',),
+        info_arrays=True,
+        render_size=render_size or shape[0],
+        convert={'backend': _jax_backend},
+    )
+
+
+RECORDS: dict[str, Record] = {
+    'swm/PushT-v1': _pusht('PushT'),
+    'swm/PushT-Discrete-v1': _pusht(
+        'PushTDiscrete',
+        names={'quantizer': PolarQuantizer(16, 16, max_action_distance=1.0)},
+        convert={'quantizer': _quantizer},
     ),
     'swm/TwoRoom-v1': Record(
         cls='TwoRoom',
@@ -324,6 +426,21 @@ RECORDS: dict[str, Record] = {
         },
         500,
     ),
+    'swm/CraftaxPixels-v1': _craftax(
+        'CraftaxPixels', (130, 110, 3), 'CraftaxPixelsWrapper'
+    ),
+    'swm/CraftaxSymbolic-v1': _craftax(
+        'CraftaxSymbolic', (8268,), 'CraftaxSymbolicWrapper', render_size=130
+    ),
+    'swm/CraftaxClassicPixels-v1': _craftax(
+        'CraftaxClassicPixels', (63, 63, 3), 'CraftaxClassicPixelsWrapper'
+    ),
+    'swm/CraftaxClassicSymbolic-v1': _craftax(
+        'CraftaxClassicSymbolic',
+        (1345,),
+        'CraftaxClassicSymbolicWrapper',
+        render_size=63,
+    ),
 }
 
 
@@ -409,7 +526,8 @@ class SnvEnv(gym.Env):
         info = {}
         for k in keys:
             value = infos[k][0, 0]
-            info[k] = value.item() if value.ndim == 0 else value.copy()
+            scalar = value.ndim == 0 and not self._record.info_arrays
+            info[k] = value.item() if scalar else value.copy()
         info['env_name'] = self._pool.env_name
         return info
 

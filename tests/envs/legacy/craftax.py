@@ -1,4 +1,4 @@
-"""Wrapper to convert Craftax envs to Gymnasium envs."""
+"""Old SWM Craftax wrappers, the reference of the swm/Craftax* ids."""
 
 import gymnasium as gym
 import jax

@@ -332,11 +332,17 @@ class SnvPool:
         }
         self._swm_space = None
         spec = self.env.action_spec
-        self._discrete = spec.discrete_n is not None
+        self._discrete = not spec.dtype.is_floating_point
         if self._discrete:
-            self.single_action_space = gym.spaces.Discrete(
-                int(spec.discrete_n), start=int(spec.low)
-            )
+            low = int(spec.low)
+            n = spec.discrete_n
+            n = int(spec.high) - low + 1 if n is None else int(n)
+            if tuple(spec.shape) == (1,):
+                self.single_action_space = gym.spaces.Discrete(n, start=low)
+            else:
+                self.single_action_space = gym.spaces.MultiDiscrete(
+                    np.full(spec.shape, n), start=np.full(spec.shape, low)
+                )
         else:
             low, high = (
                 np.broadcast_to(np.asarray(v, np.float32), spec.shape)
@@ -499,9 +505,11 @@ class SnvPool:
         rows = self._rows(mask)
         b = self.num_envs
         if self._discrete:
-            held = np.where(rows, np.asarray(actions).reshape(b), 0)
+            shape = self.single_action_space.shape
+            held = np.asarray(actions).reshape(b, *shape)
+            held = np.where(rows.reshape(-1, *([1] * len(shape))), held, 0)
             held = held.astype(np.int64)
-            env_actions = held.reshape(b, 1)
+            env_actions = held.reshape(b, -1)
         else:
             actions = np.asarray(actions, dtype=np.float32)
             held = np.where(
@@ -768,13 +776,18 @@ class SnvPool:
         b = self.num_envs
         state = self.state
         record = self.record
-        cols = {
-            k: _numpy(state[k], b) for k in (*record.observation, *record.info)
-        }
+        source = {}
         if record.source_info:
             info = self.env.source_info(self._state)
-            for k in info.keys():
-                cols[k] = _numpy(info[k], b)
+            source = {
+                k: info[k] for k in info.keys() if k not in record.source_drop
+            }
+        cols = {
+            k: _numpy(source.pop(k) if k in source else state[k], b)
+            for k in (*record.observation, *record.info)
+        }
+        for k, v in source.items():
+            cols[k] = _numpy(v, b)
         self._columns = tuple(cols)
         if self._watch:
             values = self.variation_values()
