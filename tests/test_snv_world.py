@@ -15,10 +15,16 @@ from stable_worldmodel.policy import (
 )
 from stable_worldmodel.world import EnvPool, SnvPool
 
+from envs.legacy.piecewise_env import PiecewiseEnv
+from envs.legacy.simple_point_maze_env import SimplePointMazeEnv
+
 IDS = ['swm/PushT-v1', 'swm/TwoRoom-v1']
+INFO_IDS = [*IDS, 'swm/SimplePointMaze-v0', 'swm/Piecewise-v0']
 OLD = {
     'swm/PushT-v1': 'stable_worldmodel.envs.pusht.env:PushT',
     'swm/TwoRoom-v1': 'stable_worldmodel.envs.two_room.env:TwoRoomEnv',
+    'swm/SimplePointMaze-v0': SimplePointMazeEnv,
+    'swm/Piecewise-v0': PiecewiseEnv,
 }
 
 
@@ -39,7 +45,7 @@ def test_world_uses_one_batched_env(env_id):
     world.close()
 
 
-@pytest.mark.parametrize('env_id', IDS)
+@pytest.mark.parametrize('env_id', INFO_IDS)
 def test_info_columns_match_the_gymnasium_path(env_id):
     new = swm.World(env_id, num_envs=2, image_shape=(32, 32))
     old = swm.World(_old_id(env_id), num_envs=2, image_shape=(32, 32))
@@ -55,8 +61,34 @@ def test_info_columns_match_the_gymnasium_path(env_id):
             assert new.infos[key] == old.infos[key]
             continue
         assert np.shape(new.infos[key]) == np.shape(old.infos[key]), key
+        assert _dtype(new.infos[key]) == _dtype(old.infos[key]), key
     new.close()
     old.close()
+
+
+def _dtype(value):
+    if torch.is_tensor(value):
+        return np.dtype(str(value.dtype).removeprefix('torch.'))
+    return np.asarray(value).dtype
+
+
+@pytest.mark.parametrize('env_id', INFO_IDS)
+def test_gym_make_info_matches_the_old_env(env_id):
+    infos = {}
+    for name in (env_id, _old_id(env_id)):
+        env = gym.make(name, render_mode='rgb_array')
+        env.reset(seed=0)
+        infos[name] = env.step(env.action_space.sample())[-1]
+        env.close()
+    new, old = infos[env_id], infos[_old_id(env_id)]
+    assert set(new) == set(old)
+    for key, value in old.items():
+        assert type(new[key]) is type(value) or (
+            isinstance(new[key], np.ndarray) and isinstance(value, np.ndarray)
+        ), key
+        if isinstance(value, np.ndarray):
+            assert new[key].dtype == value.dtype, key
+            assert new[key].shape == value.shape, key
 
 
 def test_pusht_collect_round_trip(tmp_path):

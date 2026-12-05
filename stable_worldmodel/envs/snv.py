@@ -122,7 +122,7 @@ def _two_room_doors(s):
 
 
 def _distance(s):
-    return (s.agent.position - s.target.position).norm(dim=-1)
+    return (s.agent.position - s.target.position).norm(dim=-1).double()
 
 
 _WS = 512
@@ -220,7 +220,7 @@ RECORDS: dict[str, Record] = {
             'agent_position': 'agent.position',
             'target_position': 'target.position',
             'observation': lambda s: _cat(s.agent.position, s.target.position),
-            'distance_to_target': lambda s: _distance(s).double(),
+            'distance_to_target': _distance,
             'BORDER_SIZE': 14,
             'IMG_SIZE': 224,
         },
@@ -304,13 +304,15 @@ class SnvEnv(gym.Env):
         return {k: infos[k][0, 0].copy() for k in names}
 
     def _info(self, infos):
-        keys = [
-            k for k in self._pool.columns if k not in self._record.observation
-        ]
+        observation = self._record.observation
+        keys = [k for k in self._pool.columns if k not in observation]
         keys += [k for k in infos if k.startswith('variation.')]
         if 'goal' in infos:
             keys.append('goal')
-        info = {k: infos[k][0, 0].copy() for k in keys}
+        info = {}
+        for k in keys:
+            value = infos[k][0, 0]
+            info[k] = value.item() if value.ndim == 0 else value.copy()
         if self._record.env_name is not None:
             info['env_name'] = self._record.env_name
         return info
