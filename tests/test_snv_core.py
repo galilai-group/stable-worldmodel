@@ -18,12 +18,15 @@ from stable_worldmodel.envs.snv import (
     Renamed,
     SwmHeld,
 )
+from stable_worldmodel.envs.snv import ogbench
 from stable_worldmodel.envs.snv.nav import TWO_ROOM
 from stable_worldmodel.policy import RandomPolicy, TwoRoomExpert
 from stable_worldmodel.world import SnvPool
 from stable_worldmodel.world.snv_pool import stack_options
 
-IDS = sorted(RECORDS)
+# The OGBench ids need MuJoCo 3.17; tests/envs/test_snv_ogbench.py runs
+# these checks for them in the mujoco-317 job.
+IDS = sorted(set(RECORDS) - set(ogbench.RECORDS))
 DUMMY = 'swm-test/SnvDummy-v0'
 
 
