@@ -295,7 +295,9 @@ def test_variation_space_keeps_the_swm_leaves():
         np.testing.assert_array_equal(a.high, b.high, err_msg=name)
         assert a.dtype == b.dtype, name
         assert a.shape == b.shape, name
-        np.testing.assert_array_equal(a.init_value, b.init_value, name)
+        np.testing.assert_array_equal(
+            a.init_value, np.asarray(b.init_value, dtype=b.dtype), name
+        )
     pool.close()
     old.close()
 
