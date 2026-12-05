@@ -26,7 +26,7 @@ dependencies = [
   "rich",
   "hydra-core",
   "typing-extensions>=4.5",
-  "stable-envs @ git+https://github.com/galilai-group/stable-envs@32255a14b76812e033ffc7b516184361ee18967b",
+  "stable-envs @ git+https://github.com/galilai-group/stable-envs@73fd268bd96e0bd4bac30fd9d5da24306473a6db",
 ]
 
 [project.scripts]
@@ -52,7 +52,7 @@ data = [
 ]
 
 env = [
-    "stable-envs[pusht,navigation,classic] @ git+https://github.com/galilai-group/stable-envs@32255a14b76812e033ffc7b516184361ee18967b",
+    "stable-envs[pusht,navigation,classic] @ git+https://github.com/galilai-group/stable-envs@73fd268bd96e0bd4bac30fd9d5da24306473a6db",
     "pygame",
     "pymunk",
     "shapely",
@@ -66,6 +66,12 @@ env = [
     "stable_baselines3>=2.0.0",
     "craftax>=1.5.0",
     "ale-py",
+]
+
+# OGBench Cube, Scene and Maze on stable-envs. Its MuJoCo pin (3.17) conflicts
+# with the env extra (mujoco<3.12).
+ogbench = [
+    "stable-envs[ogbench,ogbench-manipulation] @ git+https://github.com/galilai-group/stable-envs@73fd268bd96e0bd4bac30fd9d5da24306473a6db",
 ]
 
 format = [
@@ -99,6 +105,12 @@ dev = [
   "torchcodec",
   "imageio[ffmpeg]",
   "mkdocstrings[python]",
+]
+
+[tool.uv]
+conflicts = [
+    [{ extra = "env" }, { extra = "ogbench" }],
+    [{ extra = "all" }, { extra = "ogbench" }],
 ]
 
 [build-system]
