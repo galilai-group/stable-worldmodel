@@ -142,7 +142,9 @@ class StateRouter:
         object.__setattr__(self, '_variation', variation)
         object.__setattr__(self, '_source', source)
         object.__setattr__(self, '_chain', chain)
-        object.__setattr__(self, '_columns', columns or {})
+        object.__setattr__(
+            self, '_columns', {} if columns is None else columns
+        )
         object.__setattr__(self, '_leaf', leaf)
 
     def __getattr__(self, name: str):
