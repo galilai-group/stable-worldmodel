@@ -396,19 +396,29 @@ def test_reset_bounds_match_the_old_env(env_id, low, high):
     old.close()
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=NotImplementedError,
-    reason='stable-envs Pendulum takes no x_init or y_init reset option',
+@pytest.mark.parametrize(
+    'options', [{'x_init': 0.5, 'y_init': 0.25}, {'x_init': 2.0}]
 )
-def test_pendulum_reset_bounds_match_the_old_env():
+def test_pendulum_reset_bounds_match_the_old_env(options):
     new, old = _pair('swm/PendulumControl-v1')
-    options = {'x_init': 0.5, 'y_init': 0.25}
-    actions = _actions(new.envs, 5)
+    actions = _actions(new.envs, 50, seed=3)
+    a = _rollout(new.envs, actions, seed=9, options=options)
     _assert_same_rollout(
-        _rollout(new.envs, actions, seed=9, options=options),
-        _rollout(old.envs, actions, seed=9, options=options),
+        a, _rollout(old.envs, actions, seed=9, options=options)
     )
+    cos, sin = a[0]['state'][:, 0, 0], a[0]['state'][:, 0, 1]
+    assert np.abs(np.arctan2(sin, cos)).max() <= options['x_init'] + 1e-6
+    new.close()
+    old.close()
+
+
+def test_reset_bounds_that_differ_between_envs_raise():
+    pool = SnvPool('swm/PendulumControl-v1', num_envs=2)
+    options = [{'x_init': 0.5}, {'x_init': 1.0}]
+    with pytest.raises(NotImplementedError, match='x_init'):
+        pool.reset(seed=0, options=options)
+    pool.reset(seed=0, options=[{'x_init': 0.5}, {'x_init': 0.5}])
+    pool.close()
 
 
 def test_pendulum_g_sets_the_gravity_default():
@@ -465,8 +475,10 @@ def test_native_frames_match_the_old_env(env_id):
 
 @pytest.mark.parametrize('env_id', IDS)
 def test_set_colors_against_the_old_frames(env_id):
-    """Set colours appear in both frames; prints the raw MSE against the old
-    frames at native size and at 64x64, over 30 steps."""
+    """Set colours appear in both frames, and the pixels that the old
+    wrapper swapped to a set colour have that colour in the new frame. The
+    other pixels differ only on the antialiased edges: prints the raw MSE
+    against the old frames at native size and at 64x64, over 30 steps."""
     new = swm.World(env_id, num_envs=2, image_shape=(64, 64))
     old = swm.World(_old_id(env_id), num_envs=2, image_shape=(64, 64))
     options = {'variation_values': COLORS[env_id]}
@@ -486,7 +498,13 @@ def test_set_colors_against_the_old_frames(env_id):
             old_infos = old.envs.step(action)[-1]
         frames = new.envs.env.render().numpy()
         for i in range(2):
-            native.append(_mse(frames[i], old.envs.envs[i].render()))
+            old_frame = old.envs.envs[i].render()
+            for name, value in COLORS[env_id].items():
+                swapped = (old_frame == _u8(value)).all(-1)
+                np.testing.assert_array_equal(
+                    frames[i][swapped], old_frame[swapped], err_msg=name
+                )
+            native.append(_mse(frames[i], old_frame))
         small.append(
             _mse(
                 np.asarray(new_infos['pixels'])[:, 0],
@@ -662,6 +680,8 @@ class _Dataset:
 
 @pytest.mark.parametrize('env_id', IDS)
 def test_dataset_evaluation_with_several_envs(env_id):
+    """Each env starts at its row's ``state``. As in old SWM
+    ``evaluate``, the ``variation.*`` columns are not restored."""
     n = 3
     variation = {
         name: value
@@ -696,10 +716,10 @@ def test_dataset_evaluation_with_several_envs(env_id):
     )
     init = np.stack([dataset.row(e, t) for e, t in zip(episodes, starts)])
     np.testing.assert_allclose(seen['state'], init, atol=1e-6)
-    for name, value in variation.items():
-        np.testing.assert_array_equal(
-            seen['values'][name], np.float32([value] * n)
-        )
+    space = world.envs.variation_space
+    for name in variation:
+        leaf = swm.utils.get_in(space, name.split('.'))
+        np.testing.assert_array_equal(seen['values'][name], [leaf.value] * n)
     assert results['episode_successes'].shape == (n,)
     world.close()
 
@@ -817,8 +837,16 @@ def test_old_import_paths():
 
     with warnings.catch_warnings():
         warnings.simplefilter('ignore', DeprecationWarning)
-        env = gymnasium_control.CartPoleWrapper(env_id='CartPole-v0')
-    assert isinstance(env, SnvEnv)
-    obs, info = env.reset(seed=0)
-    assert info['env_name'] == 'CartPole-v0' and obs.shape == (4,)
-    env.close()
+        wrapper = gymnasium_control.CartPoleWrapper
+    for args, kwargs in [
+        (('CartPole-v0',), {}),
+        ((), {'env_id': 'CartPole-v0'}),
+    ]:
+        with pytest.warns(DeprecationWarning, match='CartPoleWrapper'):
+            env = wrapper(*args, **kwargs)
+        assert isinstance(env, SnvEnv)
+        obs, info = env.reset(seed=0)
+        assert info['env_name'] == 'CartPole-v0' and obs.shape == (4,)
+        env.close()
+    with pytest.raises(TypeError, match='positional'):
+        wrapper('CartPole-v1', 'rgb_array', None)

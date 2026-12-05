@@ -82,6 +82,9 @@ _STATE = {
     'MountainCarContinuous': _mountain_car_state,
 }
 
+_BOUNDS = {'low', 'high', 'x_init', 'y_init'}
+"""Gymnasium reset options that stable-envs takes as one value."""
+
 _ENV_IDS = {
     'CartPole': {'CartPole-v1': {}, 'CartPole-v0': {'max_episode_steps': 200}},
     'Pendulum': {'Pendulum-v1': {}},
@@ -157,33 +160,6 @@ default)}``. A leaf sets the parts of the scene that had its colour in the
 Gymnasium frame, which the SWM env swapped after drawing."""
 
 
-class _ExactPhysics(VariationMap):
-    """The leaves of ``inner``; ``physics.*`` values that ``variation_values``
-    gives reach stable-envs as float64.
-
-    The SWM envs set the Gymnasium attribute to the given Python float, and
-    stable-envs keeps a float64 value as it is, so a value such as
-    ``{'physics.g': [9.81]}`` gives the trajectory of the SWM env.
-    """
-
-    def __init__(self, inner: VariationMap):
-        super().__init__(default=inner.default)
-        self.inner = inner
-
-    def expand_spec(self, env):
-        return self.inner.expand_spec(env)
-
-    def options(self, options, rows, seeds, given):
-        out, pending = super().options(options, rows, seeds, given)
-        given_values = options.get('variation_values') or {}
-        snv_values = out.get('variation_values', {})
-        for name, value in given_values.items():
-            if name.startswith('physics.') and name in snv_values:
-                shape = np.shape(snv_values[name])
-                snv_values[name] = np.asarray(value, np.float64).reshape(shape)
-        return out, pending
-
-
 class ClassicAdapter(Adapter):
     """SWM classic-control settings on stable-envs.
 
@@ -200,19 +176,24 @@ class ClassicAdapter(Adapter):
     The ``state`` reset option starts each reset env at a ``state`` column
     value (the Gymnasium observation): one value for every env or one per
     env. Pendulum and Acrobot angles come from their cosine and sine.
-    ``low`` and ``high`` go to the Gymnasium reset, as before. stable-envs
-    takes no Pendulum ``x_init`` or ``y_init``; they raise
-    ``NotImplementedError``.
+    ``low`` and ``high`` (and the Pendulum ``x_init`` and ``y_init``) go
+    to the Gymnasium reset, as before. stable-envs takes one value of
+    these options for every env; values that differ between the envs
+    raise ``NotImplementedError``.
+
+    ``variation_values`` keep their own precision, so a float64
+    ``physics.*`` value such as ``{'physics.g': [9.81]}`` gives the
+    trajectory of the SWM env.
     """
+
+    dataset_callables = frozenset()
 
     def make_variation(self) -> VariationMap:
         colors = {
             name: _color(*spec)
             for name, spec in _COLORS[self.record.cls].items()
         }
-        return _ExactPhysics(
-            Native(groups=('physics',), default=()) | SwmHeld(colors)
-        )
+        return Native(groups=('physics',), default=()) | SwmHeld(colors)
 
     def configure(self, kwargs) -> Config:
         kwargs = dict(kwargs)
@@ -228,15 +209,15 @@ class ClassicAdapter(Adapter):
             return config
         return replace(config, record=replace(config.record, env_name=env_id))
 
-    def reset_options(self, options, rows):
+    def reset_options(self, options, rows, state):
         options = dict(options)
         options.pop('state', None)
-        unsupported = sorted({'x_init', 'y_init'} & set(options))
-        if unsupported:
-            raise NotImplementedError(
-                f'{self.record.cls} on stable-envs takes no {unsupported} '
-                'reset options'
-            )
+        for key in _BOUNDS & set(options):
+            if np.ndim(options[key]) > 0:
+                raise NotImplementedError(
+                    f'{self.record.cls} on stable-envs takes one {key!r} '
+                    'reset option for every env'
+                )
         return options
 
     def after_reset(self, state, options, rows):
@@ -258,18 +239,9 @@ class ClassicAdapter(Adapter):
             return super().columns(state, out, source, rows)
         return {'observation': out['observation'], 'state': out['observation']}
 
-    def dataset_options(self, init_row, goal_row):
-        """Start at the row's ``state``, with the row's variation leaves
-        when the dataset has their columns."""
-        options = {'state': np.asarray(init_row['state'], np.float64)}
-        values = {
-            name: np.asarray(init_row[f'variation.{name}'])
-            for name in self.variation.names()
-            if f'variation.{name}' in init_row
-        }
-        if values:
-            options['variation_values'] = values
-        return options
+    def dataset_options(self, init_row, goal_row, callables=None):
+        """Start at the row's ``state``."""
+        return {'state': np.asarray(init_row['state'], np.float64)}
 
 
 def _box(high, low=None):

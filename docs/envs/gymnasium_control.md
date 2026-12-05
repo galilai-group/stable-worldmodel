@@ -25,7 +25,7 @@ world = swm.World(
 world.reset(options={'variation': ['physics.gravity', 'visuals.cart']})
 ```
 
-The `state` reset option starts each env at a value of the `state` column (the Gymnasium observation). Give one value for all envs or one value for each env. For Pendulum and Acrobot, the angles come from their cosine and sine. `evaluate(dataset=...)` uses this option: each env starts at the `state` of its dataset row, with the variation of the row when the dataset has the `variation.*` columns. The Gymnasium reset options `low` and `high` also apply.
+The `state` reset option starts each env at a value of the `state` column (the Gymnasium observation). Give one value for all envs or one value for each env. For Pendulum and Acrobot, the angles come from their cosine and sine. `evaluate(dataset=...)` uses this option: each env starts at the `state` of its dataset row. As in earlier versions, `evaluate` does not restore the `variation.*` columns. The Gymnasium reset options `low` and `high` (and `x_init` and `y_init` for Pendulum) also apply. Give one value of these options for all envs.
 
 ### Available Environments
 
