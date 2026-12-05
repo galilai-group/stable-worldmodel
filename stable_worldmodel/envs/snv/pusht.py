@@ -1,0 +1,107 @@
+"""``swm/PushT-v1`` on stable-envs' ``PushT``."""
+
+from __future__ import annotations
+
+from dataclasses import replace
+
+import gymnasium as gym
+import numpy as np
+import torch
+
+from stable_worldmodel.envs.snv.core import Adapter, Config, Record
+
+_WS = 512
+
+
+def _proprio(vector):
+    return torch.cat([vector[:, :2], vector[:, -2:]], dim=-1)
+
+
+def _seven(value):
+    """A PushT state of 7 values; 5 values get zero agent velocity, as
+    the SWM env's ``_set_state`` gave them."""
+    value = np.asarray(value, np.float64)
+    if value.shape[-1:] == (5,):
+        pad = np.zeros((*value.shape[:-1], 2))
+        value = np.concatenate([value, pad], axis=-1)
+    return value
+
+
+class PushTAdapter(Adapter):
+    """SWM PushT settings on stable-envs.
+
+    ``resolution`` sets the frame size. ``render_action``, ``with_target``,
+    ``block_cog`` and ``damping`` pass as they are: stable-envs applies them
+    as the SWM env did (``damping`` None or 0 keeps Pymunk's damping at 0).
+    ``relative=False`` makes an action the target position of the agent in
+    pixels; the action space is then ``[0, 512]``, as in Diffusion Policy.
+    ``init_value`` sets the defaults of the variation leaves, which have
+    the SWM names. The ``state`` and ``goal_state`` reset options take one
+    value for every env or one value per env.
+    """
+
+    source_columns = True
+
+    def configure(self, kwargs) -> Config:
+        kwargs = dict(kwargs)
+        if 'relative' in kwargs:
+            kwargs['relative'] = bool(kwargs['relative'])
+        resolution = kwargs.pop('resolution', None)
+        config = super().configure(kwargs)
+        if resolution is None:
+            return config
+        record = replace(config.record, render_size=int(resolution))
+        return replace(config, record=record)
+
+    def reset_options(self, options, rows):
+        options = dict(options)
+        if 'state' in options:
+            options['state'] = _seven(options['state'])
+        if 'goal_state' in options:
+            options['goal_state'] = np.asarray(options['goal_state'], float)
+        return options
+
+    def dataset_options(self, init_row, goal_row):
+        return {
+            'state': _seven(init_row['state']),
+            'goal_state': np.asarray(goal_row['goal_state'], np.float64),
+        }
+
+
+PUSHT = Record(
+    cls='PushT',
+    env_name='PushT',
+    observation_space=gym.spaces.Dict(
+        {
+            'proprio': gym.spaces.Box(
+                low=np.array([0, 0, -_WS, -_WS]),
+                high=np.array([_WS, _WS, _WS, _WS]),
+                dtype=np.float64,
+            ),
+            'state': gym.spaces.Box(
+                low=np.array([0, 0, 0, 0, 0, -_WS, -_WS]),
+                high=np.array([_WS, _WS, _WS, _WS, np.pi * 2, _WS, _WS]),
+                dtype=np.float64,
+            ),
+        }
+    ),
+    observation=('proprio', 'state'),
+    info=('goal_state', 'goal_proprio'),
+    names={
+        'state': 'current.observation',
+        'goal_state': 'current.goal.value',
+        'proprio': lambda s: _proprio(s.state),
+        'goal_proprio': lambda s: _proprio(s.goal_state),
+        'agent.position': 'current.body.agent.position',
+        'agent.velocity': 'current.body.agent.velocity',
+        'block.position': 'current.body.block.position',
+        'block.angle': 'current.body.block.angle',
+        'action_scale': 100,
+    },
+    goal=True,
+    adapter=PushTAdapter,
+)
+
+RECORDS = {'swm/PushT-v1': PUSHT}
+
+__all__ = ['PUSHT', 'PushTAdapter', 'RECORDS']

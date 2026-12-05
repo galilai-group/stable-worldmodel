@@ -1,5 +1,16 @@
-from stable_worldmodel.policy.experts.rocket_landing import (
-    RocketLandingExpert as ExpertPolicy,
-)
+_DEPRECATED = {
+    'ExpertPolicy': 'expert_policy',
+    'RocketLandingEnv': 'pyflyt_rocketlanding',
+}
 
-__all__ = ['ExpertPolicy']
+
+def __getattr__(name):
+    if name in _DEPRECATED:
+        import importlib
+
+        module = importlib.import_module(f'{__name__}.{_DEPRECATED[name]}')
+        return getattr(module, name)
+    raise AttributeError(name)
+
+
+__all__ = ['ExpertPolicy', 'RocketLandingEnv']

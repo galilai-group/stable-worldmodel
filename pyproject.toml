@@ -26,7 +26,7 @@ dependencies = [
   "rich",
   "hydra-core",
   "typing-extensions>=4.5",
-  "stable-envs @ git+https://github.com/galilai-group/stable-envs@73fd268bd96e0bd4bac30fd9d5da24306473a6db",
+  "stable-envs @ git+https://github.com/galilai-group/stable-envs@7d29204eba675c4816726b1152dc7ed1fcbfd7df",
 ]
 
 [project.scripts]
@@ -52,28 +52,38 @@ data = [
 ]
 
 env = [
-    "stable-envs[pusht,navigation,classic] @ git+https://github.com/galilai-group/stable-envs@73fd268bd96e0bd4bac30fd9d5da24306473a6db",
+    "stable-envs[pusht,navigation] @ git+https://github.com/galilai-group/stable-envs@7d29204eba675c4816726b1152dc7ed1fcbfd7df",
     "pygame",
     "pymunk",
     "shapely",
     "ogbench",
     "minigrid",
     "gymnasium[all]",
+    "gymnasium-robotics",
+    # gymnasium-robotics 1.4.2 fails its joint-type checks with MuJoCo 3.12.
+    "mujoco<3.12",
     "opencv-python-headless",
     "stable_baselines3>=2.0.0",
     "craftax>=1.5.0",
     "ale-py",
 ]
 
-# The Fetch ids. stable-envs runs them on MuJoCo 3.11, which other MuJoCo
-# families do not take, so they have an extra of their own.
+# Provisional install split, pending the owner. Each stable-envs family
+# extra that pins a MuJoCo line is an extra of its own: fetch takes MuJoCo
+# 3.11 (as env does, for gymnasium-robotics), dmc and ogbench take 3.17.
+# The two lines do not install together; see [tool.uv] conflicts.
 fetch = [
-    "stable-envs[robotics] @ git+https://github.com/galilai-group/stable-envs@73fd268bd96e0bd4bac30fd9d5da24306473a6db",
+    "stable-envs[robotics] @ git+https://github.com/galilai-group/stable-envs@7d29204eba675c4816726b1152dc7ed1fcbfd7df",
 ]
-
-# swm/PFRocketLanding-v0 and its expert policy.
+dmc = [
+    "stable-envs[dmcontrol] @ git+https://github.com/galilai-group/stable-envs@7d29204eba675c4816726b1152dc7ed1fcbfd7df",
+]
+ogbench = [
+    "stable-envs[ogbench,ogbench-manipulation] @ git+https://github.com/galilai-group/stable-envs@7d29204eba675c4816726b1152dc7ed1fcbfd7df",
+]
+# swm/PFRocketLanding-v0 and its expert (provisional, as above).
 rocket = [
-    "stable-envs[rocket] @ git+https://github.com/galilai-group/stable-envs@73fd268bd96e0bd4bac30fd9d5da24306473a6db",
+    "stable-envs[rocket] @ git+https://github.com/galilai-group/stable-envs@7d29204eba675c4816726b1152dc7ed1fcbfd7df",
     "cvxpy",
 ]
 
@@ -114,12 +124,22 @@ dev = [
 requires = ["uv_build>=0.9.21,<0.10.0"]
 build-backend = "uv_build"
 
-# PyFlyt 0.29.0 declares numpy<2 but runs on numpy 2, as stable-envs does.
+# PyFlyt 0.29.0 declares numpy<2 but runs on numpy 2, as in stable-envs.
 # This replaces its metadata for uv only; pip still resolves numpy<2.
 [[tool.uv.dependency-metadata]]
 name = "pyflyt"
 version = "0.29.0"
 requires-dist = ["numba", "numpy", "scipy", "gymnasium", "pettingzoo", "pybullet", "pyyaml"]
+
+[tool.uv]
+conflicts = [
+    [{ extra = "env" }, { extra = "dmc" }],
+    [{ extra = "env" }, { extra = "ogbench" }],
+    [{ extra = "fetch" }, { extra = "dmc" }],
+    [{ extra = "fetch" }, { extra = "ogbench" }],
+    [{ extra = "all" }, { extra = "dmc" }],
+    [{ extra = "all" }, { extra = "ogbench" }],
+]
 
 [tool.uv.build-backend]
 module-root = "."

@@ -11,6 +11,9 @@ reset, which also draws the thrust noise, so its rollouts are not the ones
 of PyFlyt.
 """
 
+import importlib
+import warnings
+
 import gymnasium as gym
 import numpy as np
 import pytest
@@ -22,9 +25,14 @@ from stable_worldmodel.world import EnvPool, SnvPool
 
 pytest.importorskip('PyFlyt')
 
+from PIL import Image  # noqa: E402
+
 from .legacy import rocket_landing as legacy  # noqa: E402
 
 ENV_ID = 'swm/PFRocketLanding-v0'
+STEPS = 200
+# Raw MSE (uint8 scale) of the frames against the old PyBullet frames.
+FRAME_MSE = 1.0
 
 
 def _old_id(**kwargs):
@@ -132,9 +140,8 @@ def test_info_columns_match_the_old_env():
         world.set_policy(RandomPolicy(seed=0))
         world.envs.reset(seed=0)
         world.infos = world.envs.step(world.policy.get_action(None))[-1]
-    old_keys = set(old.infos) - {'render_time'}
-    assert set(new.infos) == old_keys
-    for key in old_keys:
+    assert set(new.infos) == set(old.infos)
+    for key in old.infos:
         assert np.shape(new.infos[key]) == np.shape(old.infos[key]), key
         assert new.infos[key].dtype == old.infos[key].dtype, key
     new.close()
@@ -147,7 +154,7 @@ def test_info_columns_match_the_old_env():
 )
 def test_free_flight_matches_the_old_env(options):
     pool = SnvPool(ENV_ID, num_envs=2)
-    actions = _actions(pool.action_space, 100, seed=1)
+    actions = _actions(pool.action_space, STEPS, seed=1)
     _assert_close(
         _rollout(pool, actions, seed=7, options=options),
         _old_rollout(2, actions, 7, options),
@@ -294,3 +301,102 @@ def test_action_column_is_float64():
     assert infos['action'].dtype == np.float64
     assert pool.single_action_space.dtype == np.float64
     pool.close()
+
+
+def _mse(a, b):
+    a, b = np.asarray(a, np.float64), np.asarray(b, np.float64)
+    return float(((a - b) ** 2).mean())
+
+
+def test_frames_against_the_old_renderer():
+    """Raw MSE of the frames of one old env per seed, at 480, 224 and 64."""
+    n, steps = 2, 20
+    pools = {
+        size: SnvPool(ENV_ID, num_envs=n, image_shape=(size, size))
+        for size in (224, 64)
+    }
+    olds = [legacy.RocketLandingEnv(render_mode='rgb_array') for _ in range(n)]
+    for i, old in enumerate(olds):
+        old.reset(seed=7 + i)
+    infos = {size: pool.reset(seed=7)[1] for size, pool in pools.items()}
+    actions = _actions(pools[224].action_space, steps, seed=3)
+    errors = {480: [], 224: [], 64: []}
+    for k in range(steps + 1):
+        native = pools[224].env.render().numpy()
+        for i, old in enumerate(olds):
+            frame = old.render()
+            errors[480].append(_mse(native[i], frame))
+            for size in (224, 64):
+                pil = Image.fromarray(frame).resize(
+                    (size, size), Image.BILINEAR
+                )
+                errors[size].append(_mse(infos[size]['pixels'][i, 0], pil))
+        if k < steps:
+            for i, old in enumerate(olds):
+                old.step(actions[k][i])
+            infos = {
+                size: pool.step(actions[k])[-1] for size, pool in pools.items()
+            }
+    mse = {size: float(np.mean(v)) for size, v in errors.items()}
+    print(
+        f'{ENV_ID} frame MSE: native 480 {mse[480]:.4f}, image_shape 224 '
+        f'{mse[224]:.4f}, image_shape 64 {mse[64]:.4f}'
+    )
+    assert max(mse.values()) < FRAME_MSE
+    for old in olds:
+        old.close()
+    for pool in pools.values():
+        pool.close()
+
+
+def test_dataset_evaluation_is_not_mapped():
+    """stable-envs has no reset option for a full rocket start state."""
+
+    class Dataset:
+        column_names = ['pixels', 'observation', 'action']
+
+        def load_chunk(self, episodes, start, end):
+            import torch
+
+            return [
+                {
+                    'pixels': torch.zeros(3, 3, 8, 8, dtype=torch.uint8),
+                    'observation': np.zeros((3, 30)),
+                    'action': np.zeros((3, 7)),
+                }
+                for _ in episodes
+            ]
+
+    world = swm.World(ENV_ID, num_envs=2, image_shape=(8, 8))
+    world.set_policy(RandomPolicy(seed=0))
+    with pytest.raises(NotImplementedError, match='W8'):
+        world.evaluate(
+            dataset=Dataset(),
+            episodes_idx=[0, 1],
+            start_steps=[0, 0],
+            goal_offset=2,
+            eval_budget=2,
+        )
+    world.close()
+
+
+def test_old_import_paths():
+    import stable_worldmodel.envs.rocket_landing as package
+    from stable_worldmodel.envs.snv import SnvEnv
+    from stable_worldmodel.policy import RocketLandingExpert
+
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore', DeprecationWarning)
+        from stable_worldmodel.envs.rocket_landing import (
+            expert_policy,
+            pyflyt_rocketlanding,
+        )
+    for module in (expert_policy, pyflyt_rocketlanding):
+        with pytest.warns(DeprecationWarning, match='deprecated'):
+            importlib.reload(module)
+    assert package.ExpertPolicy is RocketLandingExpert
+    env = package.RocketLandingEnv(agent_hz=20)
+    assert isinstance(env, SnvEnv)
+    obs, _ = env.reset(seed=0)
+    assert obs.shape == (30,)
+    env.close()

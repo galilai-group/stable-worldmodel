@@ -6,7 +6,6 @@ from collections import deque
 from dataclasses import dataclass
 
 import numpy as np
-from scipy.spatial.transform import Rotation
 
 from stable_worldmodel.policy import BasePolicy
 
@@ -288,6 +287,8 @@ class AttitudeController:
         desired_thrust_dir: np.ndarray,
         current_state: dict,
     ) -> dict:
+        from scipy.spatial.transform import Rotation
+
         rot = Rotation.from_quat(
             [
                 current_quat[1],
@@ -493,6 +494,7 @@ class RocketLandingGNC:
 
 def parse_observation(observation: np.ndarray, angle_rep: str = 'quaternion'):
     """Parse PyFlyt rocket observation into structured fields."""
+    from scipy.spatial.transform import Rotation
 
     obs = np.asarray(observation, dtype=float).flatten()
     if obs.size < 30:
