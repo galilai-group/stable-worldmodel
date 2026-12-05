@@ -606,14 +606,14 @@ def test_constructor_arguments():
 @pytest.mark.parametrize('env_id', SHORT)
 def test_partial_reset_starts_the_seeded_episode(env_id):
     options = {'variation': ['all']}
-    pool = SnvPool(env_id, num_envs=3)
+    pool = SnvPool(env_id, num_envs=3, image_shape=(16, 16))
     _, infos = pool.reset(seed=10, options=options)
     before = {k: np.copy(v) for k, v in infos.items() if k != 'env_name'}
     _, infos = pool.reset(
         seed=[None, 21, None], options=options, mask=np.array([0, 1, 0])
     )
     after = {k: np.copy(v) for k, v in infos.items() if k != 'env_name'}
-    fresh = SnvPool(env_id, num_envs=3)
+    fresh = SnvPool(env_id, num_envs=3, image_shape=(16, 16))
     _, infos = fresh.reset(seed=20, options=options)
     for key in after:
         if key in ('id', 'render_time'):
