@@ -233,7 +233,8 @@ class DMCAdapter(Adapter):
             cols[key] = task[key]
         if self.cls.startswith('DMCReacher'):
             cols['target_pos'] = state['task.target_pos'][:, :2]
-            cols['finger_pos'] = source()['finger_position']
+            finger = source() if out is None else out['info']
+            cols['finger_pos'] = finger['finger_position']
         if out is None:
             # A partial reset keeps the step columns of the other envs.
             keep = torch.as_tensor(rows)
