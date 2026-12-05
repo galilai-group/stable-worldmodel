@@ -75,8 +75,17 @@ def test_pusht_collect_round_trip(tmp_path):
     assert tuple(ep['state'].shape) == (6, 7)
 
 
-def test_pusht_draws_frames_at_the_image_shape():
-    pool = SnvPool('swm/PushT-v1', num_envs=3, image_shape=(32, 32))
+def _resized(frames, shape):
+    from torchvision.transforms.v2.functional import resize
+
+    chw = frames.permute(0, 3, 1, 2)
+    return resize(chw, list(shape), antialias=True).permute(0, 2, 3, 1)
+
+
+def test_native_render_draws_frames_at_the_image_shape():
+    pool = SnvPool(
+        'swm/PushT-v1', num_envs=3, image_shape=(32, 32), native_render=True
+    )
     _, infos = pool.reset(seed=0)
     assert pool.env.frame_spec.shape == (32, 32, 3)
     assert infos['pixels'].shape == (3, 1, 32, 32, 3)
@@ -95,20 +104,52 @@ def test_pusht_draws_frames_at_the_image_shape():
     pool.close()
 
 
-def test_frames_are_resized_as_one_batch():
-    from torchvision.transforms.v2.functional import resize
-
-    pool = SnvPool('swm/TwoRoom-v1', num_envs=3, image_shape=(32, 32))
+@pytest.mark.parametrize('env_id', IDS)
+def test_default_draws_at_the_swm_size_and_resizes_the_batch(env_id):
+    pool = SnvPool(env_id, num_envs=3, image_shape=(32, 32))
     _, infos = pool.reset(seed=0)
-    frames = pool.env.render().permute(0, 3, 1, 2)
-    expected = resize(frames, [32, 32], antialias=True).permute(0, 2, 3, 1)
-    np.testing.assert_array_equal(infos['pixels'][:, 0], expected.numpy())
+    assert pool.env.frame_spec.shape == (224, 224, 3)
+    assert infos['pixels'].shape == (3, 1, 32, 32, 3)
+    np.testing.assert_array_equal(
+        infos['pixels'][:, 0], _resized(pool.env.render(), (32, 32)).numpy()
+    )
+    _, _, _, _, infos = pool.step(np.zeros((3, 2), np.float32))
+    np.testing.assert_array_equal(
+        infos['pixels'][:, 0], _resized(pool.env.render(), (32, 32)).numpy()
+    )
+    if 'goal' in infos:
+        goal = pool.env.render(pool.env.goal_render_state(pool._state))
+        np.testing.assert_array_equal(
+            infos['goal'][:, 0], _resized(goal, (32, 32)).numpy()
+        )
     pool.close()
-    pool = SnvPool('swm/PushT-v1', num_envs=2, image_shape=(48, 32))
+
+
+@pytest.mark.parametrize('native_render', [False, True])
+def test_non_square_frames_are_resized(native_render):
+    pool = SnvPool(
+        'swm/PushT-v1',
+        num_envs=2,
+        image_shape=(48, 32),
+        native_render=native_render,
+    )
     _, infos = pool.reset(seed=0)
     assert infos['pixels'].shape == (2, 1, 48, 32, 3)
     assert infos['goal'].shape == (2, 1, 48, 32, 3)
+    np.testing.assert_array_equal(
+        infos['pixels'][:, 0], _resized(pool.env.render(), (48, 32)).numpy()
+    )
     pool.close()
+
+
+def test_native_render_needs_a_stable_envs_id():
+    with pytest.raises(ValueError, match='native_render'):
+        swm.World(
+            'swm/SimplePointMaze-v0',
+            num_envs=1,
+            image_shape=(8, 8),
+            native_render=True,
+        )
 
 
 def test_transforms_take_the_batch():

@@ -112,6 +112,10 @@ class World:
         image_resample: PIL resample mode for pixel/goal resizing
             (``'nearest'``, ``'bilinear'``, ...). Defaults to bilinear;
             use ``'nearest'`` for crisp pixel-art envs (e.g. Craftax).
+        native_render: Only for the ids that run on stable-envs. If True,
+            stable-envs draws the frames at a square ``image_shape``. If
+            False (default), it draws them at the size the SWM env drew,
+            and ``World`` resizes the batch to ``image_shape``.
         add_pixels: If True (default), render each env and add a resized
             ``pixels`` observation; goal images are resized too. Set False
             for envs without pixels (e.g. audio): ``image_shape`` may then
@@ -132,6 +136,7 @@ class World:
         goal_transform: Callable | None = None,
         image_resample: str | int | None = None,
         add_pixels: bool = True,
+        native_render: bool = False,
         **kwargs: Any,
     ):
         if add_pixels and image_shape is None:
@@ -155,9 +160,15 @@ class World:
                 image_resample=image_resample,
                 image_transform=image_transform,
                 goal_transform=goal_transform,
+                native_render=native_render,
                 **kwargs,
             )
             return
+        if native_render:
+            raise ValueError(
+                f'native_render applies only to ids that run on stable-envs, '
+                f'not {env_name}'
+            )
         wrappers = [
             *(pre_wrappers or []),
             partial(

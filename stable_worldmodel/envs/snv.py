@@ -39,6 +39,8 @@ class Record:
             another name.
         variation: SWM constructor arguments that set a variation leaf of
             the stable-envs environment, as ``{argument: leaf}``.
+        render_size: Frame size that the SWM env drew before ``World``
+            resized the frames.
     """
 
     cls: str
@@ -51,6 +53,7 @@ class Record:
     goal: bool = False
     renames: dict[str, str] = field(default_factory=dict)
     variation: dict[str, str] = field(default_factory=dict)
+    render_size: int = 224
 
     def make_kwargs(self, kwargs: dict) -> tuple[dict, dict]:
         """Split SWM ``kwargs`` for stable-envs.

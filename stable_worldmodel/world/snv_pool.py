@@ -249,9 +249,12 @@ class SnvPool:
     ``reset`` and ``step`` return the info columns that ``MegaWrapper``
     gives for the Gymnasium ids, stacked as ``(num_envs, 1, ...)``.
 
-    With a square ``image_shape``, stable-envs draws ``pixels`` and ``goal``
-    at that size. Otherwise, or if the class draws one fixed size, the
-    frames are resized as one batch on the env device.
+    By default stable-envs draws ``pixels`` and ``goal`` at the size that
+    the SWM env drew (``Record.render_size``), and the pool resizes the
+    whole batch once on the env device, as ``MegaWrapper`` resized each
+    frame with PIL. With ``native_render=True`` and a square
+    ``image_shape``, stable-envs draws the frames at ``image_shape`` and
+    there is no resize, unless the class draws one fixed size.
 
     Args:
         env_name: ``swm/*`` id with a record in
@@ -264,6 +267,9 @@ class SnvPool:
             ``'bicubic'``, or the PIL constant of one of them. It applies
             only when the frames are resized; frames drawn at
             ``image_shape`` are not resampled.
+        native_render: Whether stable-envs draws the frames at a square
+            ``image_shape``. False (default) draws them at the SWM size and
+            resizes them.
         image_transform: Callable applied to ``pixels``. It gets the
             ``(n, 3, H, W)`` uint8 batch; if it fails on a batch, it gets
             each frame as a PIL image, as in ``MegaWrapper``.
@@ -281,6 +287,7 @@ class SnvPool:
         image_resample: str | int | None = None,
         image_transform: Callable | None = None,
         goal_transform: Callable | None = None,
+        native_render: bool = False,
         **kwargs: Any,
     ):
         import stable_envs as snv
@@ -291,9 +298,11 @@ class SnvPool:
         if image_shape is not None:
             image_shape = tuple(int(n) for n in image_shape)
             native = getattr(snv, self.record.cls).native_size
+            size = self.record.render_size
             square = image_shape[0] == image_shape[1]
-            if square and native in (None, image_shape[0]):
-                kwargs.setdefault('size', image_shape[0])
+            if native_render and square and native in (None, image_shape[0]):
+                size = image_shape[0]
+            kwargs.setdefault('size', size)
         self.env = snv.make(self.record.cls, num_envs=num_envs, **kwargs)
         if variation:
             self.env.set_variation(variation)
