@@ -19,8 +19,19 @@ from stable_worldmodel.envs.snv.core import (
     Renamed,
     SwmHeld,
     VariationMap,
+    first_column,
+    flat_cat,
+    frame_shape,
+    per_row,
+    seeded_bits,
+    seeded_uniforms,
+    swm_box,
 )
-from stable_worldmodel.envs.snv.env import SnvEnv
+from stable_worldmodel.envs.snv.env import (
+    SnvEnv,
+    deprecated_env,
+    deprecated_module,
+)
 
 RECORDS: dict[str, Record] = {**pusht.RECORDS, **nav.RECORDS}
 """``swm/*`` id -> record, for the ids that run on stable-envs."""
@@ -37,4 +48,13 @@ __all__ = [
     'SnvEnv',
     'SwmHeld',
     'VariationMap',
+    'deprecated_env',
+    'deprecated_module',
+    'first_column',
+    'flat_cat',
+    'frame_shape',
+    'per_row',
+    'seeded_bits',
+    'seeded_uniforms',
+    'swm_box',
 ]
