@@ -1,11 +1,15 @@
-from .env import TwoRoomEnv
+_LAZY = {
+    'TwoRoomEnv': 'env',
+    'ExpertPolicy': 'expert_policy',
+}
 
 
 def __getattr__(name):
-    if name == 'ExpertPolicy':
-        from .expert_policy import ExpertPolicy
+    if name in _LAZY:
+        import importlib
 
-        return ExpertPolicy
+        module = importlib.import_module(f'{__name__}.{_LAZY[name]}')
+        return getattr(module, name)
     raise AttributeError(name)
 
 

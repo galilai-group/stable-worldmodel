@@ -258,7 +258,10 @@ class World:
                 ``{'method': name, 'args': {arg_name: {'value': ...,
                 'in_dataset': bool}}}``; if ``in_dataset`` is True, the
                 ``value`` names a key in the sliced dataset state and the
-                per-env value is deep-copied in.
+                per-env value is deep-copied in. The ids that run on
+                stable-envs pass them to the dataset mapping of the id and
+                do not call them; a warning names the methods that the
+                mapping does not do.
 
         Returns:
             A dict with ``'success_rate'`` (percent), ``'episode_successes'``
@@ -582,11 +585,9 @@ class World:
         # the method fall back to the legacy `callables` config: a plain reset
         # followed by per-env method calls on the unwrapped env.
         if isinstance(self.envs, SnvPool):
-            adapter = self.envs.adapter
-            opts_list = [
-                adapter.dataset_options(init_rows[i], goal_rows[i])
-                for i in range(n)
-            ]
+            opts_list = self.envs.dataset_options(
+                init_rows, goal_rows, callables
+            )
             self.reset(seed=seeds, options=opts_list)
         elif hasattr(
             self.envs.envs[0].unwrapped, 'reset_options_from_dataset'

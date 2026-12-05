@@ -6,14 +6,18 @@ import gymnasium as gym
 import numpy as np
 import torch
 
-from stable_worldmodel.envs.snv.core import Adapter, Config, Record
-
-
-def _cat(*parts):
-    return torch.cat([p.reshape(p.shape[0], -1) for p in parts], dim=-1)
+from stable_worldmodel.envs.snv.core import (
+    Adapter,
+    Config,
+    Record,
+    first_column,
+    flat_cat,
+)
 
 
 def _two_room_doors(s):
+    """Door centres of the reset observation, as stable-envs TwoRoom
+    encodes them; stable-envs gives no task outputs for a State yet."""
     along = s.door.position.float()
     wall = torch.full_like(along, float(s.wall_pos))
     vertical = s.wall.axis.reshape(-1, 1) > 0
@@ -38,13 +42,6 @@ def _distance(s):
     return squared.double().sqrt().float().double()
 
 
-def _first(row: dict, *keys):
-    for key in keys:
-        if key in row:
-            return np.asarray(row[key], np.float32)
-    raise KeyError(f'the dataset row has none of the columns {list(keys)}')
-
-
 class TwoRoomAdapter(Adapter):
     """SWM TwoRoom settings on stable-envs.
 
@@ -56,6 +53,8 @@ class TwoRoomAdapter(Adapter):
     ``_set_state`` and ``_set_goal_state`` calls of
     ``scripts/plan/config/tworoom.yaml`` did.
     """
+
+    dataset_callables = frozenset({'_set_state', '_set_goal_state'})
 
     def configure(self, kwargs) -> Config:
         kwargs = dict(kwargs)
@@ -73,10 +72,12 @@ class TwoRoomAdapter(Adapter):
         cols.update({k: info[k] for k in self.record.info})
         return cols
 
-    def dataset_options(self, init_row, goal_row):
+    def dataset_options(self, init_row, goal_row, callables=None):
         return {
-            'state': _first(init_row, 'pos_agent', 'proprio'),
-            'target_state': _first(goal_row, 'goal_pos_agent', 'goal_proprio'),
+            'state': first_column(init_row, 'pos_agent', 'proprio'),
+            'target_state': first_column(
+                goal_row, 'goal_pos_agent', 'goal_proprio'
+            ),
         }
 
 
@@ -92,7 +93,7 @@ TWO_ROOM = Record(
         'proprio': 'agent.position',
         'state': 'agent.position',
         'goal_state': 'target.position',
-        'observation': lambda s: _cat(
+        'observation': lambda s: flat_cat(
             s.agent.position, s.target.position, _two_room_doors(s)
         ),
         'distance_to_target': _distance,
