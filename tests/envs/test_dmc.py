@@ -846,13 +846,6 @@ def test_dataset_evaluation_with_several_envs(env_id, task):
     world.close()
 
 
-@pytest.mark.xfail(
-    raises=AttributeError,
-    strict=True,
-    reason='core: after the first reset, the state router does not read '
-    'the info columns (StateRouter gets a new empty dict for the empty '
-    '_last_columns)',
-)
 def test_dmc_expert_gives_the_old_actions(tmp_path):
     import pickle
 
