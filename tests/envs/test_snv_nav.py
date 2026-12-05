@@ -209,8 +209,17 @@ def test_same_state_rollout_matches_the_old_env(env_id):
 )
 def test_settings_rollout_matches_the_old_env(env_id, kwargs):
     pool = SnvPool(env_id, num_envs=3, **kwargs)
-    worst, mse, terminations, _ = _rollout(env_id, pool, 60, 5, **kwargs)
-    print(f'{env_id} {kwargs} worst: {worst}, frame MSE: {mse:.4f}')
+    worst, mse, terminations, blocked = _rollout(
+        env_id, pool, STEPS, 5, **kwargs
+    )
+    print(
+        f'{env_id} {kwargs} worst: {worst}, frame MSE: {mse:.4f}, '
+        f'terminations: {terminations}, blocked steps: {blocked}'
+    )
+    if env_id == MAZE:
+        assert blocked > 0
+    else:
+        assert terminations > 0
     assert max(worst.values()) < 1e-5, worst
     assert mse < FRAME_MSE[env_id]
     pool.close()
@@ -327,6 +336,54 @@ def test_sampled_variation_matches_the_old_env(env_id, names):
         )
     new.close()
     old.close()
+
+
+def test_piecewise_reset_columns_equal_the_stable_envs_outputs():
+    """The reset row of the observation and of ``distance_to_target``
+    copies the stable-envs task outputs, which stable-envs gives for a
+    State only in a step; this checks the copy against them."""
+    pool = SnvPool(PIECEWISE, num_envs=8)
+    for seed in range(4):
+        _, infos = pool.reset(seed=seed, options={'variation': ['all']})
+        out = pool.env._outputs(pool.env.get_state())
+        np.testing.assert_array_equal(
+            infos['observation'][:, 0], out['observation'].numpy()
+        )
+        np.testing.assert_array_equal(
+            infos['distance_to_target'][:, 0],
+            out['info', 'distance_to_target'].numpy(),
+        )
+        for key in ('proprio', 'state', 'goal_state'):
+            np.testing.assert_array_equal(
+                infos[key][:, 0], out['info', key].numpy(), err_msg=key
+            )
+    pool.close()
+
+
+@pytest.mark.parametrize('env_id', IDS)
+def test_init_value_of_the_start_is_drawn_by_a_default_reset(env_id):
+    """As in the SWM envs, an ``init_value`` of ``agent.position`` is
+    the start only on resets that do not draw it: a reset without the
+    ``variation`` option draws the start."""
+    start = [0.3, 0.4] if env_id == MAZE else [30.0, 40.0]
+    init_value = {'agent.position': np.array(start, np.float32)}
+    pool = SnvPool(env_id, num_envs=3, init_value=init_value)
+    plain = SnvPool(env_id, num_envs=3)
+    _, infos = pool.reset(seed=6)
+    _, want = plain.reset(seed=6)
+    drawn = infos['observation'][:, 0, :2]
+    np.testing.assert_array_equal(drawn, want['observation'][:, 0, :2])
+    assert not np.allclose(drawn, start)
+    if env_id == PIECEWISE:
+        olds, _ = _old_envs(env_id, 3, 6, init_value=init_value)
+        old = np.stack([env.agent_position.numpy() for env in olds])
+        np.testing.assert_allclose(drawn, old, rtol=0, atol=1e-6)
+    _, infos = pool.reset(seed=6, options={'variation': []})
+    np.testing.assert_allclose(
+        infos['observation'][:, 0, :2], [start] * 3, rtol=0, atol=1e-6
+    )
+    pool.close()
+    plain.close()
 
 
 @pytest.mark.parametrize('env_id', IDS)
@@ -737,7 +794,8 @@ def test_old_env_modules_are_deprecated_shims(module, name, env_id):
         shim = importlib.import_module(module)
     with pytest.warns(DeprecationWarning, match='deprecated'):
         importlib.reload(shim)
-    env = getattr(shim, name)(render_mode='rgb_array')
+    with pytest.warns(DeprecationWarning, match=name):
+        env = getattr(shim, name)(render_mode='rgb_array')
     new = gym.make(env_id)
     obs, _ = env.reset(seed=1)
     want, _ = new.reset(seed=1)
@@ -745,6 +803,29 @@ def test_old_env_modules_are_deprecated_shims(module, name, env_id):
     assert env.render().shape == (NATIVE[env_id], NATIVE[env_id], 3)
     env.close()
     new.close()
+
+
+def test_old_env_classes_take_the_old_positional_arguments():
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore', DeprecationWarning)
+        from stable_worldmodel.envs.piecewise.piecewise_env import (
+            PiecewiseEnv as NewPiecewise,
+        )
+        from stable_worldmodel.envs.simple_point_maze import (
+            SimplePointMazeEnv as NewMaze,
+        )
+
+        piecewise = NewPiecewise('rgb_array', True, 3)
+        maze = NewMaze(8, 3, 0.3, 1.0, None, False)
+    piecewise.reset(seed=0)
+    assert piecewise.unwrapped.grid_n == 3
+    assert bool(piecewise.unwrapped.render_target_flag)
+    maze.reset(seed=0)
+    assert maze.unwrapped.max_walls == 8 and maze.unwrapped.min_walls == 3
+    assert not maze.unwrapped.show_goal
+    assert maze.render().shape == (NATIVE[MAZE], NATIVE[MAZE], 3)
+    piecewise.close()
+    maze.close()
 
 
 def test_old_expert_import_path():
