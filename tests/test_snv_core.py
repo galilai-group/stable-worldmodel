@@ -4,6 +4,7 @@ VariationMap and the generic parts of SnvPool."""
 import gymnasium as gym
 import numpy as np
 import pytest
+import stable_envs as snv
 import torch
 
 import stable_worldmodel as swm
@@ -23,7 +24,9 @@ from stable_worldmodel.policy import RandomPolicy, TwoRoomExpert
 from stable_worldmodel.world import SnvPool
 from stable_worldmodel.world.snv_pool import stack_options
 
-IDS = sorted(RECORDS)
+# The ids whose stable-envs family is installed; the MuJoCo 3.17 families
+# install in the mujoco-317 CI job only.
+IDS = sorted(k for k, r in RECORDS.items() if r.cls in snv.list_envs())
 DUMMY = 'swm-test/SnvDummy-v0'
 
 
@@ -344,7 +347,8 @@ def test_gym_make_step_calls_source_info_once():
 def test_partial_reset_draws_only_the_reset_rows(env_id):
     pool = SnvPool(env_id, num_envs=3, image_shape=(16, 16))
     pool.reset(seed=0, options={'variation': ['all']})
-    pool.step(np.zeros((3, 2), np.float32))
+    space = pool.action_space
+    pool.step(np.zeros(space.shape, space.dtype))
     count = _Count(pool.env.render)
     pool.env.render = count
     _, infos = pool.reset(
