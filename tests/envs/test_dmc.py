@@ -19,6 +19,8 @@ from stable_worldmodel.world import SnvPool
 from .legacy import dmcontrol as legacy
 
 pytest.importorskip('dm_control')
+# stable-envs runs DM Control on MuJoCo 3.17 (the dmc extra).
+pytest.importorskip('mujoco', minversion='3.17')
 
 WRAPPERS = {
     'swm/AcrobotDMControl-v0': 'acrobot.AcrobotDMControlWrapper',
@@ -234,7 +236,10 @@ def _pool_rollout(pool, actions, **reset):
 
 
 def _old_rollout(envs, actions, seed, options=None):
-    rows = [list(e.reset(seed=seed + i, options=options)) for i, e in enumerate(envs)]
+    rows = [
+        list(e.reset(seed=seed + i, options=options))
+        for i, e in enumerate(envs)
+    ]
     out = [
         {
             'observation': np.stack([o for o, _ in rows]),
@@ -318,10 +323,16 @@ def test_state_option_matches_the_old_env(env_id):
     options = {'state': state}
     pool = SnvPool(env_id, num_envs=2)
     actions = _actions(pool.action_space, 15, seed=5)
-    _assert_same(
-        _pool_rollout(pool, actions, seed=6, options=options),
-        _old_rollout([old, _old(env_id)], actions, 6, options),
-    )
+    new = _pool_rollout(pool, actions, seed=6, options=options)
+    ref = _old_rollout([old, _old(env_id)], actions, 6, options)
+    if env_id == 'swm/QuadrupedDMControl-v0':
+        # The old wrapper read the reset observation after a forward pass
+        # with the actuators on; dm_control's reset and stable-envs turn
+        # them off, which changes the IMU and force-torque sensors.
+        accel = slice(78 - 30, 78)
+        new[0]['observation'] = new[0]['observation'][:, : accel.start]
+        ref[0]['observation'] = ref[0]['observation'][:, : accel.start]
+    _assert_same(new, ref)
     with pytest.raises(ValueError, match='state option'):
         pool.reset(options={'state': state[:-1]})
     pool.close()
@@ -335,17 +346,20 @@ def test_qpos_match_target_matches_the_old_env():
     target = infos['qpos'][0, 0]
     actions = _actions(pool.action_space, 60, seed=7)
     options = {'target_qpos': target}
+
+    def without_success(rollout):
+        return [
+            {k: v for k, v in r.items() if k != 'success'} for r in rollout
+        ]
+
     a = _pool_rollout(pool, actions, seed=7, options=options)
     b = _old_rollout(old, actions, 7, options)
-    _assert_same(
-        [{k: v for k, v in r.items() if k != 'success'} for r in a],
-        [{k: v for k, v in r.items() if k != 'success'} for r in b],
-    )
-    assert a[1]['terminated'][0]
+    _assert_same(without_success(a), without_success(b))
+    assert a[1]['terminated'][0] and a[1]['success'][0] == 1.0
     # A reset without the option keeps each row's target.
     _assert_same(
-        _pool_rollout(pool, actions, seed=8)[1:],
-        _old_rollout(old, actions, 8)[1:],
+        without_success(_pool_rollout(pool, actions, seed=8)),
+        without_success(_old_rollout(old, actions, 8)),
     )
     pool.close()
 
@@ -426,6 +440,7 @@ def test_constructor_arguments():
     )
     assert env.unwrapped._pool.cls == 'DMCCheetahFlip'
     env.close()
+    SnvPool('swm/CheetahDMControl-v0', num_envs=1, seed=None).close()
     with pytest.raises(ValueError, match='task'):
         SnvPool('swm/CheetahDMControl-v0', num_envs=1, task='swim')
     with pytest.raises(NotImplementedError, match='rgb_array'):
@@ -480,7 +495,9 @@ def test_frames(env_id):
 
 
 def test_legacy_path_reads_the_state():
-    world = swm.World('swm/CheetahDMControl-v0', num_envs=2, image_shape=(8, 8))
+    world = swm.World(
+        'swm/CheetahDMControl-v0', num_envs=2, image_shape=(8, 8)
+    )
     world.reset(seed=0, options={'variation': ['all']})
     with warnings.catch_warnings():
         warnings.simplefilter('ignore', DeprecationWarning)
@@ -503,7 +520,9 @@ def test_collect_round_trip(tmp_path):
         max_episode_steps=5,
     )
     world.set_policy(swm.policy.RandomPolicy(seed=0))
-    world.collect(tmp_path / 'cartpole.lance', episodes=3, seed=0, progress=False)
+    world.collect(
+        tmp_path / 'cartpole.lance', episodes=3, seed=0, progress=False
+    )
     world.close()
     ds = swm.data.load_dataset(str(tmp_path / 'cartpole.lance'))
     ep = ds.load_episode(0)

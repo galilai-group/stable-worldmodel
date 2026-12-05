@@ -216,6 +216,8 @@ def _record(cls, env_name, size, observation, leaves, info=(), **kw):
         leaves=leaves,
         action_dtype=np.float64,
         defaults={'device': 'cpu'},
+        # The old wrappers dropped it when they recompiled at a reset.
+        ignored=('environment_kwargs',),
         hooks=hooks,
         **kw,
     )
@@ -223,7 +225,9 @@ def _record(cls, env_name, size, observation, leaves, info=(), **kw):
 
 def _tasks(prefix: str, *names: str) -> dict[str, str]:
     def title(name):
-        return ''.join(p.capitalize() for p in name.replace('-', '_').split('_'))
+        return ''.join(
+            p.capitalize() for p in name.replace('-', '_').split('_')
+        )
 
     return {name: prefix + title(name) for name in names}
 
@@ -334,7 +338,12 @@ DMC_RECORDS: dict[str, Record] = {
         _locomotion('foot_density', 'foot_locked'),
         ('speed', 'height', 'angmomentum'),
         tasks=_tasks(
-            'DMCHopper', 'stand', 'hop', 'hop-backward', 'flip', 'flip-backward'
+            'DMCHopper',
+            'stand',
+            'hop',
+            'hop-backward',
+            'flip',
+            'flip-backward',
         ),
     ),
     'swm/WalkerDMControl-v0': _record(
@@ -388,9 +397,7 @@ DMC_RECORDS: dict[str, Record] = {
             'com_velocity',
             'velocity',
         ),
-        _locomotion(
-            'right_lower_arm_density', 'left_knee_locked'
-        ),
+        _locomotion('right_lower_arm_density', 'left_knee_locked'),
         ('speed', 'torso_upright', 'head_height'),
         tasks=_tasks('DMCHumanoid', 'stand', 'walk', 'run'),
     ),

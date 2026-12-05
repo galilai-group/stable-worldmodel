@@ -84,6 +84,7 @@ def _dmc_expert_files(tmp_path, env_id):
 
 
 def test_dmc_expert_gives_the_old_actions(tmp_path):
+    pytest.importorskip('mujoco', minversion='3.17')
     import torch
 
     from stable_worldmodel.envs.dmcontrol import ExpertPolicy

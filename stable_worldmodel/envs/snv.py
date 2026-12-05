@@ -172,6 +172,8 @@ class Record:
         action_dtype: dtype of the SWM action space.
         defaults: stable-envs constructor arguments that SWM sets unless
             the caller gives them.
+        ignored: SWM constructor arguments that are accepted and have no
+            effect.
         hooks: :class:`Hooks` of the id, or None.
     """
 
@@ -194,6 +196,7 @@ class Record:
     untargeted: dict[str, tuple[str, ...]] = field(default_factory=dict)
     action_dtype: Any = np.float32
     defaults: dict[str, Any] = field(default_factory=dict)
+    ignored: tuple[str, ...] = ()
     hooks: Hooks | None = None
 
     def resolve(self, kwargs: dict) -> tuple[str, dict]:
@@ -240,6 +243,8 @@ class Record:
                         f'{sorted(self.env_ids)}, got {value!r}'
                     )
                 out.update(self.env_ids[value])
+            elif key in self.ignored or (key == 'seed' and value is None):
+                continue
             elif key in self.variation:
                 variation[self.variation[key]] = int(value)
             else:

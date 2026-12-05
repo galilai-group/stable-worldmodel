@@ -44,9 +44,13 @@ jobs:
       with:
         python-version: ${{ matrix.python-version }}
     - name: Dependencies
-      run: uv sync --all-extras
+      run: uv sync --all-extras --no-extra dmc
     - name: Tests
       run: uv run --group dev pytest
+    - name: DM Control dependencies
+      run: uv sync --extra dmc --extra data --group dev
+    - name: DM Control tests
+      run: uv run --group dev pytest tests/envs/test_dmc.py tests/envs/test_expert_parity.py -k "dmc or Dmc or DMC"
     - name: Build
       run: uv build
     - name: PyPi

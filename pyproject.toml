@@ -52,7 +52,7 @@ data = [
 ]
 
 env = [
-    "stable-envs[pusht,navigation,classic,dmcontrol] @ git+https://github.com/galilai-group/stable-envs@73fd268bd96e0bd4bac30fd9d5da24306473a6db",
+    "stable-envs[pusht,navigation,classic] @ git+https://github.com/galilai-group/stable-envs@73fd268bd96e0bd4bac30fd9d5da24306473a6db",
     "pygame",
     "pymunk",
     "shapely",
@@ -60,10 +60,19 @@ env = [
     "minigrid",
     "gymnasium[all]",
     "gymnasium-robotics",
+    # gymnasium-robotics 1.4.2 fails its joint-type checks with MuJoCo 3.12.
+    "mujoco<3.12",
     "opencv-python-headless",
     "stable_baselines3>=2.0.0",
     "craftax>=1.5.0",
     "ale-py",
+]
+
+# The DM Control ids. They need MuJoCo 3.17, and the env extra needs
+# MuJoCo < 3.12 for gymnasium-robotics, so the two do not install together.
+dmc = [
+    "stable-envs[dmcontrol] @ git+https://github.com/galilai-group/stable-envs@73fd268bd96e0bd4bac30fd9d5da24306473a6db",
+    "stable_baselines3>=2.0.0",
 ]
 
 format = [
@@ -102,6 +111,12 @@ dev = [
 [build-system]
 requires = ["uv_build>=0.9.21,<0.10.0"]
 build-backend = "uv_build"
+
+[tool.uv]
+conflicts = [
+    [{ extra = "dmc" }, { extra = "env" }],
+    [{ extra = "dmc" }, { extra = "all" }],
+]
 
 [tool.uv.build-backend]
 module-root = "."

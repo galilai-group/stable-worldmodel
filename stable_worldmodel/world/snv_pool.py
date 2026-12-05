@@ -333,7 +333,9 @@ class SnvPool:
             for name, c in self.record.colors.items()
         }
         self._swm = {
-            name: np.tile(leaf.default(), (num_envs,) + (1,) * leaf.default().ndim)
+            name: np.tile(
+                leaf.default(), (num_envs,) + (1,) * leaf.default().ndim
+            )
             for name, leaf in self.record.leaves.items()
         }
         self._extra: dict[str, Any] = {}
@@ -526,9 +528,7 @@ class SnvPool:
             held = held.astype(np.int64)
             env_actions = held.reshape(b, 1)
         else:
-            actions = np.asarray(
-                actions, dtype=self.single_action_space.dtype
-            )
+            actions = np.asarray(actions, dtype=self.single_action_space.dtype)
             held = np.where(
                 rows.reshape(-1, *([1] * (actions.ndim - 1))), actions, 0
             )
@@ -600,7 +600,9 @@ class SnvPool:
         """
         if self._discrete:
             return np.full(self.action_space.shape, np.iinfo(np.int64).min)
-        return np.full(self.action_space.shape, np.nan, np.float32)
+        return np.full(
+            self.action_space.shape, np.nan, self.single_action_space.dtype
+        )
 
     def _color_leaves(self) -> list[str]:
         """SWM leaves of an id with ``colors``: physics, then colours."""
@@ -716,9 +718,7 @@ class SnvPool:
         if isinstance(names, list | tuple):
             sampled = self._watched(names)
         leaves = self.record.leaves
-        unknown = sorted(
-            {*sampled, *given_values} - set(leaves), key=str
-        )
+        unknown = sorted({*sampled, *given_values} - set(leaves), key=str)
         if unknown:
             raise ValueError(
                 f'{self.spec.id} has no variation leaves {unknown}'
