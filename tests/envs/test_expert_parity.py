@@ -4,16 +4,24 @@ experts, which read ``env.envs[i].unwrapped``."""
 import warnings
 
 import numpy as np
+import pytest
 
 import stable_worldmodel as swm
-from stable_worldmodel.policy import PushTWeakPolicy, TwoRoomExpert
+from stable_worldmodel.policy import (
+    PiecewiseExpert,
+    PushTWeakPolicy,
+    TwoRoomExpert,
+)
 
+from .legacy.piecewise_expert import ExpertPolicy as LegacyPiecewiseExpert
 from .legacy.pusht_expert import WeakPolicy as LegacyWeakPolicy
 from .legacy.two_room_expert import ExpertPolicy as LegacyTwoRoomExpert
 
 
-def _compare(env_id, new, old, steps, atol, **reset):
-    world = swm.World(env_id, num_envs=6, image_shape=(8, 8))
+def _compare(env_id, new, old, steps, atol, world_kwargs=None, **reset):
+    world = swm.World(
+        env_id, num_envs=6, image_shape=(8, 8), **(world_kwargs or {})
+    )
     new.set_env(world.envs)
     with warnings.catch_warnings():
         warnings.simplefilter('ignore', DeprecationWarning)
@@ -53,4 +61,23 @@ def test_two_room_expert_gives_the_old_actions():
             steps=40,
             atol=1e-6,
             seed=seed * 10,
+        )
+
+
+@pytest.mark.parametrize('grid_n', [2, 3])
+def test_piecewise_expert_gives_the_old_actions(grid_n):
+    for seed in range(3):
+        _compare(
+            'swm/Piecewise-v0',
+            PiecewiseExpert(
+                action_noise=0.1, action_repeat_prob=0.2, seed=seed
+            ),
+            LegacyPiecewiseExpert(
+                action_noise=0.1, action_repeat_prob=0.2, seed=seed
+            ),
+            steps=40,
+            atol=1e-6,
+            world_kwargs={'grid_n': grid_n},
+            seed=seed * 10,
+            options={'variation': ['all']},
         )

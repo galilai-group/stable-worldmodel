@@ -352,7 +352,11 @@ def test_partial_reset_draws_only_the_reset_rows(env_id):
         options={'variation': ['all']},
         mask=np.array([0, 1, 0]),
     )
-    drawn = [args[0].batch_size[0] for args in count.calls if args]
+    drawn = [
+        len(args[0]) if torch.is_tensor(args[0]) else args[0].batch_size[0]
+        for args in count.calls
+        if args
+    ]
     assert drawn and set(drawn) == {1}
     pool.env.render = count.fn
     want = pool._resize(pool.env.render()[1:2]).numpy()
