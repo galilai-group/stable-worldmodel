@@ -1,9 +1,12 @@
 """The core of the ids that run on stable-envs: Record, Adapter,
 VariationMap and the generic parts of SnvPool."""
 
+import warnings
+
 import gymnasium as gym
 import numpy as np
 import pytest
+import stable_envs as snv
 import torch
 
 import stable_worldmodel as swm
@@ -23,7 +26,9 @@ from stable_worldmodel.policy import RandomPolicy, TwoRoomExpert
 from stable_worldmodel.world import SnvPool
 from stable_worldmodel.world.snv_pool import stack_options
 
-IDS = sorted(RECORDS)
+# The ids whose stable-envs class is installed; the MuJoCo 3.17 families
+# install in the mujoco-317 CI job only.
+IDS = sorted(k for k, r in RECORDS.items() if r.cls in snv.list_envs())
 DUMMY = 'swm-test/SnvDummy-v0'
 
 
@@ -141,19 +146,14 @@ def test_cuda_opt_in(env_id):
     world.close()
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=ValueError,
-    reason='stable-envs PushT cannot splice reset rows whose solver cache '
-    'has another width than the kept rows',
-)
 def test_pusht_partial_reset_with_another_variation():
-    pool = SnvPool('swm/PushT-v1', num_envs=4)
-    pool.reset(seed=0, options={'variation': ['all']})
-    try:
-        pool.reset(seed=[None, 5, None, None], mask=[0, 1, 0, 0])
-    finally:
-        pool.close()
+    pool = SnvPool('swm/PushT-v1', num_envs=4, image_shape=(16, 16))
+    _, infos = pool.reset(seed=0, options={'variation': ['all']})
+    kept = infos['state'][[0, 2, 3], 0].copy()
+    _, infos = pool.reset(seed=[None, 5, None, None], mask=[0, 1, 0, 0])
+    np.testing.assert_array_equal(infos['state'][[0, 2, 3], 0], kept)
+    pool.step(np.zeros((4, 2), np.float32))
+    pool.close()
 
 
 # C4: init_value goes through the variation map for every id.
@@ -188,6 +188,44 @@ def test_init_value_of_a_reset_leaf_starts_there():
     )
     _, infos = pool.reset(seed=1, options={'variation': ['agent.position']})
     assert not np.allclose(infos['state'][:, 0], start)
+    pool.close()
+
+
+def test_init_value_does_not_pin_a_leaf_that_a_default_reset_draws():
+    """The SWM env reset its space to ``init_value`` and then drew its
+    default leaves, so ``agent.position`` is drawn on a reset without the
+    ``variation`` option."""
+    start = np.array([50.0, 112.0], np.float32)
+    pool = SnvPool(
+        'swm/TwoRoom-v1', num_envs=4, init_value={'agent.position': start}
+    )
+    space = pool.variation_space['agent']['position']
+    np.testing.assert_array_equal(space.value, start)
+    _, infos = pool.reset(seed=0)
+    assert not np.allclose(infos['state'][:, 0], start)
+    _, infos = pool.reset(seed=0, options={'variation': []})
+    np.testing.assert_allclose(infos['state'][:, 0], [start] * 4)
+    pool.close()
+
+
+def test_init_value_keeps_a_variation_set_in_bind(dummy):
+    from dataclasses import replace
+
+    class Bound(Adapter):
+        def bind(self, pool):
+            super().bind(pool)
+            pool.env.set_variation({'rendering.render_target': [1]})
+
+    RECORDS[dummy] = replace(TWO_ROOM, adapter=Bound)
+    pool = SnvPool(
+        dummy,
+        num_envs=2,
+        init_value={'agent.speed': np.array([3.0], np.float32)},
+    )
+    pool.reset(seed=0)
+    values = pool.variation_values()
+    np.testing.assert_array_equal(values['rendering.render_target'], [1, 1])
+    np.testing.assert_allclose(values['agent.speed'], [[3.0], [3.0]])
     pool.close()
 
 
@@ -272,12 +310,38 @@ def test_swm_held_values_per_env_and_defaults(dummy):
 
 @pytest.mark.parametrize('env_id', IDS)
 def test_gym_make_render_size(env_id):
+    from stable_worldmodel.envs.snv import frame_shape
+
     env = gym.make(env_id)
     env.reset(seed=0)
-    size = RECORDS[env_id].render_size
-    shape = (size, size) if isinstance(size, int) else size
-    assert env.render().shape == (*shape, 3)
+    pool = env.unwrapped._pool
+    assert pool.frame_shape == frame_shape(pool.frame_size)
+    assert env.render().shape == (*pool.frame_shape, 3)
     env.close()
+
+
+def test_frames_that_are_not_square():
+    from dataclasses import replace
+
+    RECORDS[DUMMY] = replace(TWO_ROOM, render_size=(100, 150))
+    gym.register(
+        id=DUMMY,
+        entry_point='stable_worldmodel.envs.snv:SnvEnv',
+        kwargs={'env_name': DUMMY},
+    )
+    try:
+        env = gym.make(DUMMY)
+        env.reset(seed=0)
+        assert env.unwrapped._pool.frame_shape == (100, 150)
+        assert env.render().shape == (100, 150, 3)
+        env.close()
+        pool = SnvPool(DUMMY, num_envs=2, image_shape=(30, 40))
+        _, infos = pool.reset(seed=0)
+        assert infos['pixels'].shape == (2, 1, 30, 40, 3)
+        pool.close()
+    finally:
+        del RECORDS[DUMMY]
+        gym.registry.pop(DUMMY)
 
 
 def test_gym_make_render_size_follows_resolution():
@@ -341,12 +405,19 @@ def test_gym_make_step_calls_source_info_once():
     env.close()
 
 
+def _rows_of(value) -> int:
+    """Number of rows of a render input: a State, a RenderState or rows."""
+    if hasattr(value, 'batch_size'):
+        return int(value.batch_size[0])
+    return len(value)
+
+
 @pytest.mark.parametrize('env_id', IDS)
 def test_partial_reset_draws_only_the_reset_rows(env_id):
     pool = SnvPool(env_id, num_envs=3, image_shape=(16, 16))
     pool.reset(seed=0, options={'variation': ['all']})
-    space = pool.action_space
-    pool.step(np.zeros(space.shape, space.dtype))
+    space = pool.single_action_space
+    pool.step(np.zeros((3, *space.shape), space.dtype))
     count = _Count(pool.env.render)
     pool.env.render = count
     _, infos = pool.reset(
@@ -354,7 +425,7 @@ def test_partial_reset_draws_only_the_reset_rows(env_id):
         options={'variation': ['all']},
         mask=np.array([0, 1, 0]),
     )
-    drawn = [args[0].batch_size[0] for args in count.calls if args]
+    drawn = [_rows_of(args[0]) for args in count.calls if args]
     assert drawn and set(drawn) == {1}
     pool.env.render = count.fn
     want = pool._resize(pool.env.render()[1:2]).numpy()
@@ -686,3 +757,261 @@ def test_reset_leaf_read_of_a_missing_name_raises(dummy):
     with pytest.raises(KeyError, match='ghost_position'):
         pool.reset(seed=0)
     pool.close()
+
+
+# Names, values and spaces that reach stable-envs.
+
+
+def _spy_reset(pool):
+    calls = []
+    reset = pool.env.reset
+
+    def spy(*args, **kwargs):
+        calls.append(kwargs.get('options'))
+        return reset(*args, **kwargs)
+
+    pool.env.reset = spy
+    return calls
+
+
+def test_group_and_all_names_reach_stable_envs():
+    pool = SnvPool('swm/TwoRoom-v1', num_envs=2)
+    calls = _spy_reset(pool)
+    pool.reset(seed=0, options={'variation': ['door']})
+    pool.reset(seed=0, options={'variation': ['all']})
+    pool.reset(seed=0, options={'variation': ['door.size', 'target']})
+    assert calls[0]['variation'] == ['door']
+    assert calls[1]['variation'] == ['all']
+    assert calls[2]['variation'] == ['door.size', 'target']
+    pool.close()
+
+
+def test_names_of_a_map_without_every_leaf(dummy):
+    """``'all'`` keeps the leaves that the map leaves out at their
+    installed values; a group that the map covers keeps its name."""
+    from dataclasses import replace
+
+    class Partial(Adapter):
+        def make_variation(self):
+            return Native(exclude=('agent.color',)) | SwmHeld(
+                {
+                    'visual.mode': Leaf(
+                        space=swm_spaces.Discrete(4, init_value=0)
+                    )
+                }
+            )
+
+    RECORDS[dummy] = replace(TWO_ROOM, adapter=Partial)
+    pool = SnvPool(dummy, num_envs=2)
+    calls = _spy_reset(pool)
+    _, infos = pool.reset(seed=0, options={'variation': ['all']})
+    assert calls[0]['variation'] == ['all']
+    kept = calls[0]['variation_values']['agent.color']
+    np.testing.assert_array_equal(kept, pool.installed_leaf('agent.color'))
+    pool.reset(seed=0, options={'variation': ['agent.speed', 'door']})
+    assert calls[1]['variation'] == ['agent.speed', 'door']
+    names = pool.adapter.variation._group_names(['agent.speed'])
+    assert names == ['agent.speed']
+    pool.close()
+
+
+def test_variation_values_keep_their_precision():
+    pool = SnvPool('swm/TwoRoom-v1', num_envs=1)
+    calls = _spy_reset(pool)
+    value = np.array([2.0000001], np.float64)
+    pool.reset(
+        seed=0,
+        options={'variation': [], 'variation_values': {'agent.speed': value}},
+    )
+    sent = calls[0]['variation_values']['agent.speed']
+    assert np.asarray(sent).dtype == np.float64
+    np.testing.assert_array_equal(sent, value)
+    pool.close()
+
+
+def test_native_space_and_dtype_overrides(dummy):
+    from dataclasses import replace
+
+    radius = swm_spaces.Box(
+        low=7.0, high=14.0, shape=(), dtype=np.float32, init_value=7.0
+    )
+
+    class Spaces(Adapter):
+        def make_variation(self):
+            return Native(spaces={'agent.radius': radius}, dtype=np.float64)
+
+    RECORDS[dummy] = replace(TWO_ROOM, adapter=Spaces)
+    pool = SnvPool(dummy, num_envs=2)
+    assert pool.variation_space['agent']['radius'].shape == ()
+    assert pool.variation_space['agent']['speed'].dtype == np.float64
+    assert pool.variation_space['agent']['position'].dtype == np.float64
+    _, infos = pool.reset(
+        seed=0,
+        options={
+            'variation': ['agent.radius'],
+            'variation_values': {'agent.radius': np.array([8.0, 9.0])},
+        },
+    )
+    np.testing.assert_allclose(infos['variation.agent.radius'][:, 0], [8, 9])
+    assert pool.variation_values()['agent.speed'].dtype == np.float64
+    pool.close()
+
+
+def test_leaf_read_of_a_stable_envs_leaf(dummy):
+    from dataclasses import replace
+
+    from stable_worldmodel.envs.snv import VariationMap
+
+    class Read(Adapter):
+        def make_variation(self):
+            return Native() | VariationMap(
+                {
+                    'speed.copy': Leaf(
+                        space=swm_spaces.Box(
+                            low=0.0, high=10.0, shape=(1,), dtype=np.float32
+                        ),
+                        read='variation:agent.speed',
+                    )
+                }
+            )
+
+    RECORDS[dummy] = replace(TWO_ROOM, adapter=Read)
+    pool = SnvPool(dummy, num_envs=2)
+    pool.reset(seed=0, options={'variation': ['agent.speed']})
+    values = pool.variation_values()
+    np.testing.assert_array_equal(values['speed.copy'], values['agent.speed'])
+    pool.close()
+
+
+# Hooks: previous State, reset rows only, gym_info source, exposed methods.
+
+
+class _HookAdapter(Adapter):
+    seen: list = []
+    exposed = ('double',)
+
+    def reset_options(self, options, rows, state):
+        _HookAdapter.seen.append(
+            None if state is None else state.agent.position.clone()
+        )
+        return options
+
+    def columns(self, state, out, source, rows):
+        cols = super().columns(state, out, source, rows)
+        if out is None:
+            cols['extra'] = state.agent.position[torch.as_tensor(rows)] * 0 + (
+                len(_HookAdapter.seen)
+            )
+        else:
+            cols['extra'] = state.agent.position * 0
+        return cols
+
+    def gym_info(self, info, phase, source):
+        info['phase'] = phase
+        return info
+
+    def double(self, x):
+        return 2 * x
+
+
+def test_adapter_hooks(dummy):
+    from dataclasses import replace
+
+    RECORDS[dummy] = replace(TWO_ROOM, adapter=_HookAdapter)
+    _HookAdapter.seen = []
+    pool = SnvPool(dummy, num_envs=3)
+    _, infos = pool.reset(seed=0)
+    assert _HookAdapter.seen[0] is None
+    np.testing.assert_array_equal(infos['extra'][:, 0], np.ones((3, 2)))
+    pool.step(np.zeros((3, 2), np.float32))
+    before = pool.state.agent.position.clone()
+    _, infos = pool.reset(seed=[None, 4, None], mask=[0, 1, 0])
+    torch.testing.assert_close(_HookAdapter.seen[1], before)
+    np.testing.assert_array_equal(infos['extra'][:, 0, 0], [0, 2, 0])
+    np.testing.assert_array_equal(pool.state.extra[:, 0].numpy(), [0, 2, 0])
+    infos['extra'] = None
+    assert pool._infos['extra'] is not None
+    pool.close()
+    env = gym.make(dummy)
+    _, info = env.reset(seed=0)
+    assert info['phase'] == 'reset'
+    assert env.unwrapped.double(3) == 6
+    pool = env.unwrapped._pool
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore', DeprecationWarning)
+        assert pool.envs[0].unwrapped.double(2) == 4
+    env.close()
+
+
+def test_goal_frames_at_the_drawn_size():
+    pool = SnvPool('swm/PushT-v1', num_envs=3, image_shape=(16, 16))
+    count = _Count(pool.env.goal_render_state)
+    pool.env.goal_render_state = count
+    _, infos = pool.reset(seed=0)
+    goal = pool.frames([0, 1, 2], goal=True)
+    assert tuple(goal.shape) == (3, 224, 224, 3)
+    assert len(count.calls) == 1
+    want = pool._resize(goal).numpy()
+    np.testing.assert_array_equal(infos['goal'][:, 0], want)
+    pool.close()
+
+
+def test_stack_options_keeps_dicts_per_env():
+    rows = np.ones(2, bool)
+    out = stack_options([{'task': {'a': 1}}, {'task': {'a': 2}}], rows)
+    assert out['task'] == [{'a': 1}, {'a': 2}]
+    out = stack_options([{'task': {'a': 1}}, {'task': {'a': 1}}], rows)
+    assert out['task'] == {'a': 1}
+
+
+def test_update_state_without_a_write_and_copies():
+    pool = SnvPool('swm/TwoRoom-v1', num_envs=2)
+    pool.reset(seed=0)
+    count = _Count(pool.env.set_state)
+    pool.env.set_state = count
+    state = pool.env.get_state()
+    cols = pool.update_state(state, write=False)
+    assert not count.calls
+    cols['state'][:] = -1
+    assert (pool._infos['state'] != -1).all()
+    pool.close()
+
+
+def test_unused_callables_warn_once():
+    world = swm.World('swm/TwoRoom-v1', num_envs=2, image_shape=(16, 16))
+    world.set_policy(TwoRoomExpert(seed=0))
+    callables = [
+        {'method': '_set_state', 'args': {}},
+        {'method': 'set_other', 'args': {}},
+    ]
+    kwargs = dict(
+        dataset=_Dataset(),
+        episodes_idx=[0, 1],
+        start_steps=[0, 0],
+        goal_offset=1,
+        eval_budget=1,
+        callables=callables,
+    )
+    with pytest.warns(UserWarning, match='set_other'):
+        world.evaluate(**kwargs)
+    with warnings.catch_warnings(record=True) as seen:
+        warnings.simplefilter('always')
+        world.evaluate(**kwargs)
+    assert not [w for w in seen if 'callables' in str(w.message)]
+    world.close()
+
+
+def test_deprecated_env_takes_the_old_positional_arguments():
+    from stable_worldmodel.envs.snv import SnvEnv, deprecated_env
+
+    Old = deprecated_env(
+        'swm/PushT-v1', 'OldPushT', ('block_cog', 'damping', 'render_action')
+    )
+    with pytest.warns(DeprecationWarning, match='OldPushT'):
+        env = Old(None, 0)
+    assert isinstance(env, SnvEnv)
+    env.close()
+    with pytest.raises(TypeError, match='positional'):
+        Old(None, 0, False, 1)
+    with pytest.raises(TypeError, match='two values'):
+        Old(None, block_cog=None)

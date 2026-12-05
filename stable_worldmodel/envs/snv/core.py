@@ -42,9 +42,8 @@ class Config:
         record: The record of the id for these arguments, such as a record
             with another observation space for another task.
         init_value: ``{SWM leaf: value}`` defaults of variation leaves.
-        frame_size: Size, or ``(H, W)``, of the frames that ``render()``
-            of a ``gym.make`` env returns, or None for
-            ``record.render_size``.
+        frame_size: Size, or ``(H, W)``, of the frames that ``render()`` of
+            a ``gym.make`` env returns, or None for ``record.render_size``.
         frames: Whether the info columns need the frame of every step,
             such as a pixel observation.
     """
@@ -55,6 +54,15 @@ class Config:
     init_value: dict = field(default_factory=dict)
     frame_size: int | tuple[int, int] | None = None
     frames: bool = False
+
+
+def frame_shape(size: int | Sequence[int]) -> tuple[int, int]:
+    """``(H, W)`` of a frame size: one int for a square frame, or
+    ``(H, W)``."""
+    if isinstance(size, int | np.integer):
+        return int(size), int(size)
+    height, width = size
+    return int(height), int(width)
 
 
 @dataclass(frozen=True)
@@ -74,11 +82,13 @@ class Leaf:
             them as they are.
         read: How the value of each env is read after a reset. None reads
             the stable-envs leaf ``path`` (SWM-held leaves read their own
-            value). A string reads that state name, and a callable takes
-            the state router and returns a ``(num_envs, ...)`` value.
+            value). A string reads that state name; ``'variation:<path>'``
+            reads the installed stable-envs leaf ``<path>``. A callable
+            takes the state router and returns a ``(num_envs, ...)`` value.
         pinned: Whether every reset that neither draws nor sets the leaf
             passes its default to stable-envs, as SWM envs that read the
-            leaf at every reset did.
+            leaf at every reset did. A leaf with an ``init_value`` is
+            pinned too.
     """
 
     space: Any = None
@@ -96,8 +106,9 @@ class Leaf:
         return (self.path,) if isinstance(self.path, str) else self.path
 
 
-def _swm_space(node, init=None):
-    """SWM space of a stable-envs or Gymnasium leaf space."""
+def _swm_space(node, init=None, dtype=None):
+    """SWM space of a stable-envs or Gymnasium leaf space; ``dtype``
+    replaces the dtype of a Box."""
     from stable_worldmodel import spaces as swm_spaces
 
     init = getattr(node, 'init_value', None) if init is None else init
@@ -111,7 +122,7 @@ def _swm_space(node, init=None):
             start=np.asarray(getattr(node, 'start', 0)),
             init_value=None if init is None else np.asarray(init),
         )
-    dtype = np.dtype(node.dtype)
+    dtype = np.dtype(node.dtype if dtype is None else dtype)
     shape = tuple(node.shape)
     value = None if init is None else np.asarray(init, dtype).reshape(shape)
     return swm_spaces.Box(
@@ -246,6 +257,55 @@ def per_row(value, rows: np.ndarray, shape: tuple, dtype) -> np.ndarray:
     )
 
 
+def flat_cat(*parts: torch.Tensor) -> torch.Tensor:
+    """``(num_envs, k)`` concatenation of ``(num_envs, ...)`` values, each
+    flattened after the first dimension."""
+    return torch.cat([p.reshape(p.shape[0], -1) for p in parts], dim=-1)
+
+
+def first_column(row: Mapping, *keys: str, dtype=np.float32) -> np.ndarray:
+    """The value of the first of ``keys`` that a dataset row has.
+
+    Raises:
+        KeyError: If the row has none of ``keys``.
+    """
+    for key in keys:
+        if key in row:
+            return np.asarray(row[key], dtype)
+    raise KeyError(f'the dataset row has none of the columns {list(keys)}')
+
+
+def swm_box(low, high, init_value, shape=None, dtype=np.float32):
+    """SWM ``spaces.Box`` leaf with an ``init_value``."""
+    from stable_worldmodel import spaces as swm_spaces
+
+    return swm_spaces.Box(
+        low=low,
+        high=high,
+        shape=shape,
+        dtype=dtype,
+        init_value=np.asarray(init_value, dtype),
+    )
+
+
+def _reshaper(shape: tuple[int, ...], swm_ndim: int) -> Callable:
+    """``to_snv`` that gives SWM values the shape of the stable-envs leaf."""
+
+    def to_snv(value):
+        value = np.asarray(value)
+        lead = value.shape[: value.ndim - swm_ndim]
+        return value.reshape(*lead, *shape)
+
+    return to_snv
+
+
+def _takes_group_names(env) -> bool:
+    """Whether the stable-envs class draws a group name of the
+    ``variation`` option under the group's rules (the navigation classes),
+    not as the group's leaves one by one."""
+    return hasattr(type(env), '_rule_reads')
+
+
 class VariationMap:
     """The SWM variation leaves of an id and how they reach stable-envs.
 
@@ -255,11 +315,23 @@ class VariationMap:
     SWM draws its held leaves with one seeded generator per row seed and
     leaf, and passes the values of held leaves that have a ``path``.
 
+    ``'all'`` and group names reach stable-envs as group names when the
+    class draws a group under its rules: ``'all'`` when the map has every
+    stable-envs leaf (the others keep their installed values), and each
+    stable-envs group whose leaves the SWM name covers. Other names become
+    the stable-envs leaves of their SWM leaves.
+
+    A given ``variation_values`` value is checked in the SWM dtype and
+    reaches stable-envs at its own precision, so a float64 value stays
+    float64.
+
     Args:
         leaves: ``{SWM leaf: Leaf}``.
         default: SWM leaves that a reset without the ``variation`` option
-            draws, or None: stable-envs then draws its own default leaves,
-            and the held leaves take their defaults.
+            draws, or None: stable-envs then draws its own default leaves
+            (its sampled reset leaves), and the held leaves take their
+            defaults. Give ``default`` when stable-envs also draws other
+            leaves by default, so that ``init_value`` skips them.
     """
 
     def __init__(
@@ -274,7 +346,12 @@ class VariationMap:
         self._held: dict[str, np.ndarray] = {}
         self._pins: dict[str, Any] = {}
         self._layout: dict[str, tuple] = {}
-        self._reset_paths: frozenset[str] = frozenset()
+        self._snv_layout: dict[str, tuple] = {}
+        self._universe: tuple[str, ...] = ()
+        self._reset_defaults: dict[str, np.ndarray] = {}
+        self._drawn_by_default: frozenset[str] = frozenset()
+        self._groups = False
+        self._env = None
         self._rng = np.random.default_rng()
 
     def __or__(self, other: VariationMap) -> VariationMap:
@@ -287,35 +364,36 @@ class VariationMap:
     def bind(self, env, rng: np.random.Generator | None = None) -> None:
         """Resolve the leaves against the stable-envs ``env``."""
         self._rng = rng if rng is not None else self._rng
+        self._env = env
         b = env.num_envs
-        self._reset_paths = frozenset(leaf.path for leaf in env.reset_leaves)
         offsets = {p: (o, w) for p, o, w in env.variation_space.flat_layout()}
-        tree = env.reset_tree_factory() if env.reset_tree_factory else None
+        self._snv_layout = {
+            p: (o, w, tuple(_walk(env.variation_space, p).shape))
+            for p, (o, w) in offsets.items()
+        }
         defaults = {leaf.path: leaf for leaf in env.reset_leaves}
+        self._reset_defaults = {
+            p: np.asarray(leaf.default, leaf.dtype)
+            for p, leaf in defaults.items()
+        }
+        self._drawn_by_default = frozenset(
+            leaf.path for leaf in env.reset_leaves if leaf.sampled
+        )
+        self._universe = (*offsets, *(p for p in defaults if p not in offsets))
+        self._groups = _takes_group_names(env)
         self.leaves = {}
         spaces = {}
         for name, leaf in self.expand_spec(env).items():
             space = leaf.space
             if space is None:
                 (path,) = leaf.paths
-                if path in offsets:
-                    space = _swm_space(_walk(env.variation_space, path))
-                elif path in defaults:
-                    space = _reset_space(defaults[path], tree)
-                else:
-                    raise ValueError(
-                        f'{type(env).__name__} has no variation leaf {path!r}'
-                    )
+                space = _default_space(env, path)
             if leaf.read is None and not leaf.held and leaf.paths:
                 path = leaf.paths[0]
                 if path in defaults:
                     leaf = replace(leaf, read=path)
                 elif path in offsets:
-                    node = _walk(env.variation_space, path)
-                    self._layout[name] = (
-                        *offsets[path],
-                        tuple(node.shape),
-                    )
+                    self._layout[name] = (*offsets[path], _value_shape(space))
             if (
                 leaf.read is None
                 and not leaf.held
@@ -325,6 +403,15 @@ class VariationMap:
                     f'variation leaf {name!r} needs a read: it is not one '
                     'stable-envs leaf'
                 )
+            if leaf.to_snv is None and len(leaf.paths) == 1:
+                target = self._snv_shape(leaf.paths[0])
+                shape = _value_shape(space)
+                if (
+                    target is not None
+                    and target != shape
+                    and np.prod(target) == np.prod(shape)
+                ):
+                    leaf = replace(leaf, to_snv=_reshaper(target, len(shape)))
             self.leaves[name] = leaf
             spaces[name] = space
             if leaf.held:
@@ -335,6 +422,13 @@ class VariationMap:
             elif leaf.pinned:
                 self._pins[name] = space.init_value
         self._space = _tree(spaces)
+
+    def _snv_shape(self, path: str) -> tuple[int, ...] | None:
+        if path in self._snv_layout:
+            return self._snv_layout[path][2]
+        if path in self._reset_defaults:
+            return self._reset_defaults[path].shape
+        return None
 
     @property
     def space(self):
@@ -372,37 +466,35 @@ class VariationMap:
         """SWM space of one leaf."""
         return _walk(self._space, name)
 
-    def set_init_value(self, values: Mapping[str, Any]) -> dict:
+    def set_init_value(self, values: Mapping[str, Any]) -> None:
         """Set the defaults of SWM leaves (the ``init_value`` argument).
 
-        Returns:
-            ``{stable-envs leaf: value}`` for ``env.set_variation``: the
-            stable-envs leaves that keep a default themselves.
+        Each reset that neither draws nor sets a leaf passes its default to
+        stable-envs, as the SWM envs reset their variation space to its
+        ``init_value`` and then drew the listed leaves. The value of the
+        SWM leaf space follows its new ``init_value``.
 
         Raises:
             ValueError: If a name is not a leaf, or a value is out of its
                 leaf's space.
         """
-        install = {}
-        for name, value in values.items():
+        for name, raw in values.items():
             if name not in self.leaves:
                 raise ValueError(f'init_value: no variation leaf {name!r}')
             leaf, space = self.leaves[name], self.leaf_space(name)
-            value = np.asarray(value, _value_dtype(space))
+            value = np.asarray(raw, _value_dtype(space))
             value = value.reshape(_value_shape(space))
             if not _contains(space, value[None]):
                 raise ValueError(
                     f'init_value: {name}={value.tolist()} is out of its space'
                 )
             space.set_init_value(value.item() if value.ndim == 0 else value)
+            space.reset()
             if leaf.held:
                 self._held[name][:] = value
-            elif leaf.pinned or set(leaf.paths) & self._reset_paths:
-                self._pins[name] = value
             else:
-                for path in leaf.paths:
-                    install[path] = self._snv(leaf, value)
-        return install
+                raw = np.asarray(raw)
+                self._pins[name] = raw.reshape(_value_shape(space))
 
     @staticmethod
     def _snv(leaf: Leaf, value):
@@ -430,21 +522,23 @@ class VariationMap:
         out = dict(options)
         names = out.pop('variation', None)
         values = dict(out.pop('variation_values', None) or {})
-        listed = names is not None or self.default is not None
-        sampled = (
-            self.expand(names if names is not None else self.default)
-            if listed
-            else []
-        )
+        request = names if names is not None else self.default
+        listed = request is not None
+        if listed:
+            sampled = self.expand(request)
+        else:
+            sampled = [
+                name
+                for name, leaf in self.leaves.items()
+                if not leaf.held
+                and leaf.paths
+                and set(leaf.paths) <= self._drawn_by_default
+            ]
         unknown = sorted(set(values) - set(self.leaves))
         if unknown:
             raise ValueError(f'no variation leaves {unknown}')
         idx = np.flatnonzero(rows)
-        snv_names, snv_values, pending = [], {}, {}
-        for name in sampled:
-            leaf = self.leaves[name]
-            if not leaf.held:
-                snv_names += leaf.paths
+        snv_values, pending = {}, {}
         for name, leaf in self.leaves.items():
             space = self.leaf_space(name)
             shape, dtype = _value_shape(space), _value_dtype(space)
@@ -455,15 +549,17 @@ class VariationMap:
                     new[idx] = self._sample(name, space, idx, seeds, given)
                 if name in values:
                     new[idx] = per_row(values[name], rows, shape, dtype)[idx]
-                value = new
+                value = check = new
                 pending[name] = new
             elif name in values:
-                value = np.asarray(values[name], dtype)
+                value = np.asarray(values[name])
+                check = value.astype(dtype)
             elif name in self._pins and name not in sampled:
-                value = np.asarray(self._pins[name], dtype)
+                value = np.asarray(self._pins[name])
+                check = value.astype(dtype)
             else:
                 continue
-            check = value[idx] if value.ndim > len(shape) else value[None]
+            check = check[idx] if check.ndim > len(shape) else check[None]
             if not _contains(space, check):
                 raise ValueError(
                     f'{name} values {check.tolist()} are out of the '
@@ -472,10 +568,78 @@ class VariationMap:
             for path in leaf.paths:
                 snv_values[path] = self._snv(leaf, value)
         if listed:
-            out['variation'] = list(dict.fromkeys(snv_names))
+            snv_names, kept = self._snv_names(request)
+            out['variation'] = snv_names
+            for path, value in kept.items():
+                snv_values.setdefault(path, value)
         if snv_values:
             out['variation_values'] = snv_values
         return out, pending
+
+    def _snv_names(self, request) -> tuple[list[str], dict]:
+        """stable-envs ``variation`` names of the SWM names ``request``.
+
+        Returns:
+            The names, and ``{stable-envs leaf: value}`` of the leaves that
+            ``'all'`` names but the map does not have; they keep their
+            installed values.
+        """
+        out, kept = [], {}
+        for name in request:
+            paths = [
+                p
+                for leaf_name in self.expand([name])
+                if not self.leaves[leaf_name].held
+                for p in self.leaves[leaf_name].paths
+            ]
+            if not self._groups or name in self.leaves:
+                out += paths
+            elif name == 'all':
+                out.append('all')
+                missing = [p for p in self._universe if p not in set(paths)]
+                kept.update(self._installed(missing))
+            else:
+                out += self._group_names(paths)
+        names = list(dict.fromkeys(out))
+        if 'all' in names:
+            return ['all'], kept
+        groups = {n for n in names if n not in self._universe}
+        names = [
+            n for n in names if n in groups or n.split('.')[0] not in groups
+        ]
+        return names, kept
+
+    def _group_names(self, paths: list[str]) -> list[str]:
+        """``paths``, with each stable-envs group whose leaves are all in
+        ``paths`` given by its name."""
+        have = set(paths)
+        groups: dict[str, list[str]] = {}
+        for p in self._universe:
+            groups.setdefault(p.split('.')[0], []).append(p)
+        full = {g for g, members in groups.items() if set(members) <= have}
+        out = []
+        for p in paths:
+            group = p.split('.')[0]
+            out.append(group if group in full else p)
+        return list(dict.fromkeys(out))
+
+    def _installed(self, paths) -> dict[str, np.ndarray]:
+        """``{stable-envs leaf: (num_envs, ...) value}`` of the installed
+        variation, and the defaults of reset leaves."""
+        out = {}
+        rows = None
+        for path in paths:
+            if path in self._snv_layout:
+                if rows is None:
+                    rows = self._env.get_variation().detach().cpu().numpy()
+                offset, width, shape = self._snv_layout[path]
+                node = _walk(self._env.variation_space, path)
+                dtype = np.int64 if hasattr(node, 'n') else node.dtype
+                value = rows[:, offset : offset + width].reshape(-1, *shape)
+                out[path] = value.astype(dtype)
+            elif path in self._reset_defaults:
+                out[path] = self._reset_defaults[path]
+        return out
 
     def _sample(self, name, space, idx, seeds, given) -> np.ndarray:
         """Draws of one held leaf for the rows ``idx``.
@@ -518,29 +682,42 @@ class VariationMap:
         return out
 
 
-def _reset_space(leaf, tree):
-    """SWM space of a stable-envs reset leaf."""
+def _default_space(env, path: str, dtype=None):
+    """SWM space of the stable-envs variation or reset leaf ``path``.
+
+    Raises:
+        ValueError: If the class has no such leaf.
+    """
+    if path in env.variation_names:
+        return _swm_space(_walk(env.variation_space, path), dtype=dtype)
+    for leaf in env.reset_leaves:
+        if leaf.path == path:
+            tree = env.reset_tree_factory() if env.reset_tree_factory else None
+            return _reset_space(leaf, tree, dtype)
+    raise ValueError(f'{type(env).__name__} has no variation leaf {path!r}')
+
+
+def _reset_space(leaf, tree, dtype=None):
+    """SWM space of a stable-envs reset leaf; ``dtype`` replaces its
+    dtype."""
     from stable_worldmodel import spaces as swm_spaces
 
-    default = np.asarray(leaf.default, leaf.dtype)
+    dtype = np.dtype(leaf.dtype if dtype is None else dtype)
+    default = np.asarray(leaf.default, dtype)
+    low, high = -np.inf, np.inf
     if tree is not None:
         try:
             node = _walk(tree, leaf.path)
         except (KeyError, TypeError):
             node = None
         if node is not None and hasattr(node, 'low'):
-            return swm_spaces.Box(
-                low=np.asarray(node.low, leaf.dtype),
-                high=np.asarray(node.high, leaf.dtype),
-                shape=default.shape,
-                dtype=np.dtype(leaf.dtype),
-                init_value=default,
-            )
+            low = np.asarray(node.low, dtype)
+            high = np.asarray(node.high, dtype)
     return swm_spaces.Box(
-        low=-np.inf,
-        high=np.inf,
+        low=low,
+        high=high,
         shape=default.shape,
-        dtype=np.dtype(leaf.dtype),
+        dtype=dtype,
         init_value=default,
     )
 
@@ -556,6 +733,11 @@ class Native(VariationMap):
         groups: If given, only the leaves of these groups, such as
             ``('physics',)``.
         default: As :class:`VariationMap`.
+        spaces: ``{leaf: SWM space}`` that replace the spaces of these
+            leaves, such as a 0-d space for a ``(1,)`` stable-envs leaf.
+            Values reach stable-envs in the shape of its leaf.
+        dtype: If given, the dtype of every Box leaf without a ``spaces``
+            entry, such as float64.
     """
 
     def __init__(
@@ -563,10 +745,14 @@ class Native(VariationMap):
         exclude: Sequence[str] = (),
         groups: Sequence[str] | None = None,
         default: Sequence[str] | None = None,
+        spaces: Mapping[str, Any] | None = None,
+        dtype=None,
     ):
         super().__init__(default=default)
         self.exclude = frozenset(exclude)
         self.groups = None if groups is None else tuple(groups)
+        self.spaces = dict(spaces or {})
+        self.dtype = dtype
 
     def expand_spec(self, env) -> dict[str, Leaf]:
         paths = [
@@ -575,7 +761,27 @@ class Native(VariationMap):
         ]
         if self.groups is not None:
             paths = [p for p in paths if p.split('.')[0] in self.groups]
-        return {p: Leaf(path=p) for p in paths if p not in self.exclude}
+        return {
+            p: Leaf(path=p, space=_space_of(env, p, self.spaces, self.dtype))
+            for p in paths
+            if p not in self.exclude
+        }
+
+
+def _space_of(env, path, spaces, dtype, name=None):
+    """The SWM space of a leaf: its ``spaces`` entry, the stable-envs space
+    in ``dtype``, or None for the stable-envs space."""
+    name = path if name is None else name
+    if name in spaces:
+        return spaces[name]
+    if dtype is None:
+        return None
+    node = None
+    if path in env.variation_names:
+        node = _walk(env.variation_space, path)
+    if node is not None and hasattr(node, 'n'):
+        return None
+    return _default_space(env, path, dtype)
 
 
 class Renamed(VariationMap):
@@ -586,6 +792,10 @@ class Renamed(VariationMap):
         pinned: SWM leaves that every reset that neither draws nor sets
             them passes at their default.
         default: As :class:`VariationMap`.
+        spaces: ``{SWM leaf: SWM space}`` that replace the spaces of these
+            leaves; values reach stable-envs in the shape of its leaf.
+        dtype: If given, the dtype of every Box leaf without a ``spaces``
+            entry.
     """
 
     def __init__(
@@ -593,6 +803,8 @@ class Renamed(VariationMap):
         names: Mapping[str, str],
         pinned: Sequence[str] = (),
         default: Sequence[str] | None = None,
+        spaces: Mapping[str, Any] | None = None,
+        dtype=None,
     ):
         super().__init__(
             {
@@ -601,6 +813,17 @@ class Renamed(VariationMap):
             },
             default=default,
         )
+        self.spaces = dict(spaces or {})
+        self.dtype = dtype
+
+    def expand_spec(self, env) -> dict[str, Leaf]:
+        return {
+            name: replace(
+                leaf,
+                space=_space_of(env, leaf.path, self.spaces, self.dtype, name),
+            )
+            for name, leaf in self._spec.items()
+        }
 
 
 class SwmHeld(VariationMap):
@@ -658,10 +881,19 @@ class Adapter:
             ``pool.envs[i].unwrapped`` names that are not state names.
         source_columns: Whether each key of ``env.source_info`` is an info
             column.
+        exposed: Names of adapter methods that ``env.unwrapped`` of a
+            ``gym.make`` env and ``pool.envs[i].unwrapped`` give, such as
+            Fetch's ``compute_reward``.
+        dataset_callables: Methods of the ``callables`` of
+            ``evaluate(dataset=...)`` that :meth:`dataset_options` does. The
+            pool warns once about the other methods: ``evaluate`` does not
+            call them on these ids.
     """
 
     legacy: Mapping[str, Callable[[SnvPool, int], Any]] = {}
     source_columns = False
+    exposed: tuple[str, ...] = ()
+    dataset_callables: frozenset[str] = frozenset()
 
     def __init__(self, record: Record):
         self.record = record
@@ -700,16 +932,19 @@ class Adapter:
         self.pool = pool
         self.variation.bind(pool.env, pool._rng)
 
-    def reset_options(self, options: dict, rows: np.ndarray) -> dict:
+    def reset_options(self, options: dict, rows: np.ndarray, state) -> dict:
         """stable-envs reset options of the SWM ``options``.
 
         ``variation`` and ``variation_values`` go through the variation map
         after this call. A value given for each env is a ``(num_envs,
-        ...)`` array (see :meth:`SnvPool.reset`).
+        ...)`` array, and a dict given for each env is a list of one dict
+        per env (see :meth:`SnvPool.reset`).
 
         Args:
             options: The SWM reset options.
             rows: ``(num_envs,)`` bool mask of the envs that reset.
+            state: State router of the State before the reset, or None at
+                the first reset.
         """
         return options
 
@@ -734,10 +969,14 @@ class Adapter:
         source: Callable[[], Any],
         rows: np.ndarray,
     ) -> dict[str, Any]:
-        """The info columns that come from the env, ``(num_envs, ...)``.
+        """The info columns that come from the env.
 
-        Values can be tensors on the env device; the pool moves them to the
-        host in one transfer.
+        A value is ``(num_envs, ...)``. After a reset of some envs (``out``
+        None), an array or tensor value can also hold the reset rows only,
+        ``(rows.sum(), ...)``: the pool puts them into the last value of
+        the column. Values can be tensors on the env device; the pool moves
+        them to the host in one transfer. The state router reads the last
+        value of each column by its name.
 
         Args:
             state: State router of the pool.
@@ -757,23 +996,34 @@ class Adapter:
                 cols[k] = state[k]
         return cols
 
-    def gym_info(self, info: dict, phase: str) -> dict:
+    def gym_info(
+        self, info: dict, phase: str, source: Callable[[], Any]
+    ) -> dict:
         """The info of a ``gym.make`` env.
 
         Args:
             info: Info of env 0 from the info columns: Python scalars for
                 0-d values, NumPy arrays, and strings.
             phase: ``'reset'`` or ``'step'``.
+            source: As in :meth:`columns`.
         """
         return info
 
-    def dataset_options(self, init_row: dict, goal_row: dict) -> dict:
+    def dataset_options(
+        self,
+        init_row: dict,
+        goal_row: dict,
+        callables: Sequence[Mapping] | None = None,
+    ) -> dict:
         """Reset options that start an env at a dataset row.
 
         Args:
             init_row: ``{column: value}`` at the start step of the episode.
             goal_row: ``{'goal_<column>': value}`` at the goal step, and
                 ``'goal'`` for the frame.
+            callables: The ``callables`` of ``evaluate``, or None. The
+                mapping can check them; :attr:`dataset_callables` names the
+                methods that it does.
 
         Raises:
             NotImplementedError: If the id has no dataset mapping.
@@ -836,5 +1086,11 @@ __all__ = [
     'Renamed',
     'SwmHeld',
     'VariationMap',
+    'first_column',
+    'flat_cat',
+    'frame_shape',
     'per_row',
+    'seeded_bits',
+    'seeded_uniforms',
+    'swm_box',
 ]
