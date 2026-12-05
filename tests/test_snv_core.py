@@ -26,9 +26,20 @@ from stable_worldmodel.policy import RandomPolicy, TwoRoomExpert
 from stable_worldmodel.world import SnvPool
 from stable_worldmodel.world.snv_pool import stack_options
 
-# The ids whose stable-envs class is installed; the MuJoCo 3.17 families
-# install in the mujoco-317 CI job only.
-IDS = sorted(k for k, r in RECORDS.items() if r.cls in snv.list_envs())
+
+def _builds(cls):
+    """Whether the stable-envs class builds here; the MuJoCo 3.17 families
+    build in the mujoco-317 CI job only."""
+    if cls not in snv.list_envs():
+        return False
+    try:
+        snv.make(cls, num_envs=1).close()
+    except (ImportError, RuntimeError):
+        return False
+    return True
+
+
+IDS = sorted(k for k, r in RECORDS.items() if _builds(r.cls))
 DUMMY = 'swm-test/SnvDummy-v0'
 
 
@@ -1015,3 +1026,12 @@ def test_deprecated_env_takes_the_old_positional_arguments():
         Old(None, 0, False, 1)
     with pytest.raises(TypeError, match='two values'):
         Old(None, block_cog=None)
+
+
+@pytest.mark.parametrize('env_id', IDS)
+def test_state_reads_the_columns_after_the_first_reset(env_id):
+    pool = SnvPool(env_id, num_envs=2)
+    pool.reset(seed=0)
+    assert pool._last_columns
+    assert pool.state._columns is pool._last_columns
+    pool.close()
