@@ -402,7 +402,9 @@ class SnvPool:
     """``EnvPool`` interface over one ``stable_envs`` environment.
 
     ``reset`` and ``step`` return the info columns that ``MegaWrapper``
-    gives for the Gymnasium ids, stacked as ``(num_envs, 1, ...)``.
+    gives for the Gymnasium ids, stacked as ``(num_envs, 1, ...)``. Each
+    call returns a new dict over the pool's buffers, so a caller can replace
+    an entry, as ``World.evaluate`` does with the dataset goal columns.
 
     stable-envs draws ``pixels`` and ``goal`` at the size that the SWM env
     drew (``Record.render_size``), and the pool resizes the whole batch
@@ -655,7 +657,7 @@ class SnvPool:
             terminated=np.zeros(b, bool),
             truncated=np.zeros(b, bool),
         )
-        return None, self._infos
+        return None, dict(self._infos)
 
     def step(
         self, actions: np.ndarray, mask: np.ndarray | None = None
@@ -716,7 +718,7 @@ class SnvPool:
             reward.astype(np.float32),
             terminated,
             truncated,
-            self._infos,
+            dict(self._infos),
         )
 
     def update_state(
