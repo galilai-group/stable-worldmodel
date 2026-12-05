@@ -29,9 +29,9 @@ class OGBenchExpert(BasePolicy):
 
     Use it with ``mode='data_collection'``. The oracles read the OGBench
     info columns of each env, as the pool gives them; the policy computes
-    no other env info. When an oracle finishes its subtask, the env gets a
-    new target with ``set_new_target`` (in
-    ``stable_worldmodel.envs.snv.ogbench``), and the oracle reads the
+    no other env info. The envs whose oracle finishes its subtask get new
+    targets with one ``set_new_target`` call per step (in
+    ``stable_worldmodel.envs.snv.ogbench``), and their oracles read the
     columns that it returns.
 
     Args:
@@ -91,7 +91,7 @@ class OGBenchExpert(BasePolicy):
             )
         self.env = env
         cell = 'Cube' if 'Cube' in env.spec.id else 'Scene'
-        timestep = env.env.source_config['control_timestep']
+        timestep = env.adapter.timestep
         self._oracle_env = _OracleEnv(ARM_BOUNDS[cell].copy(), timestep)
         self._oracle_agents = self._make_oracles(cell)
         self._xi = np.zeros(env.num_envs)
@@ -162,6 +162,7 @@ class OGBenchExpert(BasePolicy):
                 "make the env with mode='data_collection'"
             )
         actions = np.zeros(self.env.action_space.shape, dtype=np.float32)
+        done = []
         for i in range(self.env.num_envs):
             info = {
                 k: v[i][0]
@@ -187,7 +188,10 @@ class OGBenchExpert(BasePolicy):
             actions[i] = np.clip(action, -1, 1)
 
             if self._agents[i].done:
-                cols = set_new_target(self.env, [i])
+                done.append(i)
+        if done:
+            cols = set_new_target(self.env, done)
+            for i in done:
                 agent_info = {k: v[i] for k, v in cols.items()}
                 task = agent_info['privileged/target_task']
                 self._agents[i] = self._oracle_agents[task][i]

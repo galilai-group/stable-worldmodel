@@ -1,22 +1,16 @@
 """Deprecated: make ``swm/OGBCube-v0`` with ``gym.make`` or ``World``."""
 
-import warnings
+from stable_worldmodel.envs.snv.env import deprecated_env, deprecated_module
 
-from stable_worldmodel.envs.snv import SnvEnv
-
-warnings.warn(
-    'stable_worldmodel.envs.ogbench.cube_env is deprecated; make '
-    'swm/OGBCube-v0 with gym.make or World',
-    DeprecationWarning,
-    stacklevel=2,
+deprecated_module(
+    'stable_worldmodel.envs.ogbench.cube_env',
+    'make swm/OGBCube-v0 with gym.make or World',
 )
 
-
-class CubeEnv(SnvEnv):
-    """``swm/OGBCube-v0`` on stable-envs; it takes the arguments of the id."""
-
-    def __init__(self, render_mode='rgb_array', **kwargs):
-        super().__init__('swm/OGBCube-v0', render_mode=render_mode, **kwargs)
-
+CubeEnv = deprecated_env(
+    'swm/OGBCube-v0',
+    'CubeEnv',
+    ('env_type', 'ob_type', 'permute_blocks', 'multiview', 'height', 'width'),
+)
 
 __all__ = ['CubeEnv']
