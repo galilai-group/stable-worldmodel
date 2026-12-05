@@ -114,6 +114,25 @@ class BasePolicy:
         """
         self.env = env
 
+    @property
+    def state(self) -> Any:
+        """Read-only state of every env at this step.
+
+        ``state.agent.position`` is a ``(num_envs, ...)`` tensor and
+        ``state[i]`` is env ``i``. Only envs that run on stable-envs have a
+        state (see :data:`stable_worldmodel.envs.snv.RECORDS`).
+
+        Raises:
+            AttributeError: If the env has no state.
+        """
+        env = getattr(self, 'env', None)
+        if not hasattr(env, 'state'):
+            raise AttributeError(
+                f'{type(self).__name__}.state needs an env that runs on '
+                'stable-envs'
+            )
+        return env.state
+
     def _prepare_info(self, info_dict: dict) -> dict[str, torch.Tensor]:
         """Pre-process and transform observations.
 
@@ -541,3 +560,9 @@ class WorldModelPolicy(BasePolicy):
 
 # Alias for backward compatibility and type hinting
 Policy = BasePolicy
+
+from stable_worldmodel.policy.experts import (  # noqa: E402, F401
+    PiecewiseExpert,
+    PushTWeakPolicy,
+    TwoRoomExpert,
+)

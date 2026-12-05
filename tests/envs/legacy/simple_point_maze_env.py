@@ -1,3 +1,6 @@
+"""The SWM SimplePointMaze env before it ran on stable-envs; tests
+compare with it."""
+
 from collections.abc import Sequence
 
 import gymnasium as gym

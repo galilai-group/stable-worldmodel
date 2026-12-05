@@ -49,6 +49,8 @@ import torch
 from stable_worldmodel.policy import Policy
 
 from .env_pool import EnvPool
+from .snv_pool import SnvPool
+from ..envs.snv import RECORDS
 from ..plot import save_panel_videos, save_video
 from ..wrapper import MegaWrapper
 
@@ -74,6 +76,12 @@ class World:
     environments, each wrapped by ``MegaWrapper`` (and any ``pre_wrappers`` /
     ``extra_wrappers`` you pass). Attach a policy with ``set_policy(...)`` and then call
     ``collect()`` or ``evaluate()`` to run rollouts.
+
+    The ids in :data:`stable_worldmodel.envs.snv.RECORDS` run on one batched
+    stable-envs environment instead: ``world.envs`` is a ``SnvPool`` that
+    gives the same info columns, and policies read the state of every env
+    with ``policy.state``. These ids do not take ``pre_wrappers`` or
+    ``extra_wrappers``.
 
     Attributes populated during a run:
         infos: Stacked info dict from the last reset/step. Tensor/array
@@ -104,6 +112,10 @@ class World:
         image_resample: PIL resample mode for pixel/goal resizing
             (``'nearest'``, ``'bilinear'``, ...). Defaults to bilinear;
             use ``'nearest'`` for crisp pixel-art envs (e.g. Craftax).
+        native_render: Only for the ids that run on stable-envs. If True,
+            stable-envs draws the frames at a square ``image_shape``. If
+            False (default), it draws them at the size the SWM env drew,
+            and ``World`` resizes the batch to ``image_shape``.
         add_pixels: If True (default), render each env and add a resized
             ``pixels`` observation; goal images are resized too. Set False
             for envs without pixels (e.g. audio): ``image_shape`` may then
@@ -124,10 +136,39 @@ class World:
         goal_transform: Callable | None = None,
         image_resample: str | int | None = None,
         add_pixels: bool = True,
+        native_render: bool = False,
         **kwargs: Any,
     ):
         if add_pixels and image_shape is None:
             raise ValueError('image_shape is required when add_pixels=True.')
+        self.policy: Policy | None = None
+        self.infos: dict = {}
+        self.rewards: np.ndarray | None = None
+        self.terminateds: np.ndarray | None = None
+        self.truncateds: np.ndarray | None = None
+        if env_name in RECORDS:
+            if pre_wrappers or extra_wrappers:
+                raise NotImplementedError(
+                    f'{env_name} runs on stable-envs, which does not take '
+                    'Gymnasium wrappers'
+                )
+            self.envs = SnvPool(
+                env_name,
+                num_envs,
+                image_shape if add_pixels else None,
+                max_episode_steps,
+                image_resample=image_resample,
+                image_transform=image_transform,
+                goal_transform=goal_transform,
+                native_render=native_render,
+                **kwargs,
+            )
+            return
+        if native_render:
+            raise ValueError(
+                f'native_render applies only to ids that run on stable-envs, '
+                f'not {env_name}'
+            )
         wrappers = [
             *(pre_wrappers or []),
             partial(
@@ -150,11 +191,6 @@ class World:
             **kwargs,
         )
         self.envs = EnvPool([env_fn] * num_envs)
-        self.policy: Policy | None = None
-        self.infos: dict = {}
-        self.rewards: np.ndarray | None = None
-        self.terminateds: np.ndarray | None = None
-        self.truncateds: np.ndarray | None = None
 
     @property
     def num_envs(self) -> int:
@@ -359,15 +395,9 @@ class World:
                     # `_run_iter` yields done envs before the auto-reset, so
                     # the env still holds the snapshot of the episode that
                     # just finished.
-                    ep_data_fn = getattr(
-                        self.envs.envs[env_idx].unwrapped,
-                        'get_episode_data',
-                        None,
-                    )
-                    if ep_data_fn is not None:
-                        ep_extra = ep_data_fn()
-                        if ep_extra:
-                            ep[EPISODE_DATA_KEY] = dict(ep_extra)
+                    ep_extra = self.envs.get_episode_data(env_idx)
+                    if ep_extra:
+                        ep[EPISODE_DATA_KEY] = dict(ep_extra)
                     pbar.update(1)
                     yield ep
 
@@ -533,6 +563,11 @@ class World:
         video,
         mode,
     ) -> dict:
+        if isinstance(self.envs, SnvPool):
+            raise NotImplementedError(
+                f'{self.envs.spec.id} runs on stable-envs, which does not '
+                'support dataset-driven evaluation yet'
+            )
         n = len(episodes_idx)
         assert n == self.num_envs
 
