@@ -657,10 +657,14 @@ class Adapter:
             ``pool.envs[i].unwrapped`` names that are not state names.
         source_columns: Whether each key of ``env.source_info`` is an info
             column.
+        full_state_render: Whether the class draws only a State of every
+            env. The pool then draws the rows of a partial reset from the
+            RenderState of ``env.to_render_state``.
     """
 
     legacy: Mapping[str, Callable[[SnvPool, int], Any]] = {}
     source_columns = False
+    full_state_render = False
 
     def __init__(self, record: Record):
         self.record = record

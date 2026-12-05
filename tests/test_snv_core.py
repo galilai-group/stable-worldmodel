@@ -274,7 +274,7 @@ def test_swm_held_values_per_env_and_defaults(dummy):
 def test_gym_make_render_size(env_id):
     env = gym.make(env_id)
     env.reset(seed=0)
-    size = RECORDS[env_id].render_size
+    size = env.unwrapped._pool.frame_size
     assert env.render().shape == (size, size, 3)
     env.close()
 
@@ -344,7 +344,8 @@ def test_gym_make_step_calls_source_info_once():
 def test_partial_reset_draws_only_the_reset_rows(env_id):
     pool = SnvPool(env_id, num_envs=3, image_shape=(16, 16))
     pool.reset(seed=0, options={'variation': ['all']})
-    pool.step(np.zeros((3, 2), np.float32))
+    space = pool.action_space
+    pool.step(np.zeros(space.shape, space.dtype))
     count = _Count(pool.env.render)
     pool.env.render = count
     _, infos = pool.reset(

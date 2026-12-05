@@ -866,6 +866,9 @@ class SnvPool:
         if len(idx) == self.num_envs and not goal:
             return self.env.render()
         pick = torch.as_tensor(idx, dtype=torch.long)
+        if self.adapter.full_state_render and not goal:
+            rows = self.env.to_render_state(self._state)
+            return self.env.render(rows[pick.to(rows.device)])
         state = self._state[pick.to(self._state.device)]
         if goal:
             state = self.env.goal_render_state(state)
