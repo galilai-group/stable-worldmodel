@@ -112,10 +112,10 @@ class DMCAdapter(Adapter):
     """
 
     spec: DMCSpec
+    dataset_callables = frozenset({'set_state', 'set_target_qpos'})
 
     def __init__(self, record: Record):
         self.cls = record.cls
-        self._observation = None
         super().__init__(record)
 
     def make_variation(self) -> VariationMap:
@@ -148,36 +148,32 @@ class DMCAdapter(Adapter):
         self.cls = cls
         self.variation = self.make_variation()
         size = _SIZES.get(cls)
-        record = replace(
-            self.record,
-            names={
-                **self.record.names,
-                'observation': lambda s: self._observation,
-            },
-        )
+        record = self.record
         if size is not None:
             record = replace(record, observation_space=_box(size))
         return replace(config, cls=cls, record=record)
 
-    def reset_options(self, options, rows):
+    def bind(self, pool) -> None:
+        import stable_envs as snv
+
+        super().bind(pool)
+        zeros = pool.env.state_spec.zeros(1)
+        self._nq = snv.get_field(zeros, 'qpos').shape[-1]
+        self._nv = snv.get_field(zeros, 'qvel').shape[-1]
+
+    def reset_options(self, options, rows, state):
         out = dict(options)
-        state = out.pop('state', None)
+        start = out.pop('state', None)
         target = out.pop('target_qpos', None)
-        if state is not None:
-            out['qpos'], out['qvel'] = self._split(state, rows)
+        if start is not None:
+            out['qpos'], out['qvel'] = self._split(start, rows)
         if self.cls == 'DMCReacherQPosMatch':
-            out['target_qpos'] = self._targets(target, rows)
+            out['target_qpos'] = self._targets(target, rows, state)
         return out
 
     def _split(self, state, rows):
         """``(qpos, qvel)`` of the ``state`` option."""
-        import stable_envs as snv
-
-        current = self.pool._state
-        if current is None:
-            current = self.pool.env.get_state()
-        nq = snv.get_field(current, 'qpos').shape[-1]
-        nv = snv.get_field(current, 'qvel').shape[-1]
+        nq, nv = self._nq, self._nv
         value = np.asarray(state, np.float64)
         if value.shape[-1:] != (nq + nv,):
             raise ValueError(
@@ -187,17 +183,16 @@ class DMCAdapter(Adapter):
         value = per_row(value, rows, (nq + nv,), np.float64)
         return value[:, :nq], value[:, nq:]
 
-    def _targets(self, target, rows):
+    def _targets(self, target, rows, state):
         """``(num_envs, 2)`` target joint angles, NaN where a row has none.
 
         A row that resets without ``target_qpos`` keeps its target.
         """
         b = len(rows)
         current = np.full((b, 2), np.nan)
-        pool = self.pool
-        if pool._state is not None:
-            has = pool.state['task.has_target_qpos']
-            value = pool.state['task.target_qpos']
+        if state is not None:
+            has = state['task.has_target_qpos']
+            value = state['task.target_qpos']
             has = has.detach().cpu().numpy().reshape(b).astype(bool)
             current[has] = value.detach().cpu().numpy()[has]
         if target is not None:
@@ -218,13 +213,6 @@ class DMCAdapter(Adapter):
             values = out
             task = out['info'] if self.spec.info else None
         observation = observation.float()
-        if out is None and self._observation is not None:
-            # A partial reset keeps the step observation of the other envs.
-            keep = torch.as_tensor(~rows, device=observation.device)
-            observation = torch.where(
-                keep[:, None], self._observation, observation
-            )
-        self._observation = observation
         if 'success' in values.keys():
             success = values['success']
         else:
@@ -246,9 +234,13 @@ class DMCAdapter(Adapter):
         if self.cls.startswith('DMCReacher'):
             cols['target_pos'] = state['task.target_pos'][:, :2]
             cols['finger_pos'] = source()['finger_position']
+        if out is None:
+            # A partial reset keeps the step columns of the other envs.
+            keep = torch.as_tensor(rows)
+            cols = {k: v[keep.to(v.device)] for k, v in cols.items()}
         return cols
 
-    def dataset_options(self, init_row, goal_row):
+    def dataset_options(self, init_row, goal_row, callables=None):
         """Start at the dataset's ``qpos`` and ``qvel``; the Reacher
         ``qpos_match`` task also takes ``goal_qpos`` as its target, as the
         ``set_state`` and ``set_target_qpos`` calls of
