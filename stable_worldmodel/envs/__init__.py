@@ -40,17 +40,20 @@ register(
 
 register(
     id='swm/OGBCube-v0',
-    entry_point='stable_worldmodel.envs.ogbench.cube_env:CubeEnv',
+    entry_point='stable_worldmodel.envs.snv:SnvEnv',
+    kwargs={'env_name': 'swm/OGBCube-v0'},
 )
 
 register(
     id='swm/OGBScene-v0',
-    entry_point='stable_worldmodel.envs.ogbench.scene_env:SceneEnv',
+    entry_point='stable_worldmodel.envs.snv:SnvEnv',
+    kwargs={'env_name': 'swm/OGBScene-v0'},
 )
 
 register(
     id='swm/OGBMaze-v0',
-    entry_point='stable_worldmodel.envs.ogbench.maze_env:MazeEnv',
+    entry_point='stable_worldmodel.envs.snv:SnvEnv',
+    kwargs={'env_name': 'swm/OGBMaze-v0'},
 )
 
 register(

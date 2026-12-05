@@ -5,7 +5,7 @@ from ogbench.manipspace import lie
 from ogbench.manipspace.envs.manipspace_env import ManipSpaceEnv
 
 from stable_worldmodel import spaces as swm_spaces
-from stable_worldmodel.envs.utils import perturb_camera_angle
+from .ogbench_camera import perturb_camera_angle
 
 
 class SceneEnv(ManipSpaceEnv):

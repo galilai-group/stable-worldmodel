@@ -18,11 +18,15 @@ Three environment families are available:
 - **Scene**: Complex scene with cubes, buttons, a drawer, and a window
 - **Maze**: 2D maze navigation with point-mass, ant, or humanoid agents
 
+The three ids run on [stable-envs](https://github.com/galilai-group/stable-envs), which keeps OGBench's physics, tasks, rewards and info, and steps all the envs of a `World` as one batch. Install them with the `ogbench` extra (`pip install 'stable-worldmodel[ogbench]'`). This extra needs MuJoCo 3.17, so you cannot install it together with the `env` extra.
+
+These settings are not available yet, and raise `NotImplementedError`: Cube `env_type` other than `'single'`, `multiview=True`, the arena maze (`maze_type='arena'`), the ball maze (`maze_env_type='ball'`) and the humanoid teleport maze.
+
 ```python
 import stable_worldmodel as swm
 
-# Cube environment - set env_type to: single, double, triple, quadruple, or octuple
-world = swm.World('swm/OGBCube-v0', num_envs=4, env_type='single')
+# Cube environment with one cube
+world = swm.World('swm/OGBCube-v0', num_envs=4)
 
 # Scene environment (cube + drawer + window + buttons)
 world = swm.World('swm/OGBScene-v0', num_envs=4)
@@ -58,10 +62,8 @@ Manipulation tasks involving 1-8 colored cubes that must be moved to target posi
 | `env_type` | Cubes |
 |------------|-------|
 | `single` | 1 |
-| `double` | 2 |
-| `triple` | 3 |
-| `quadruple` | 4 |
-| `octuple` | 8 |
+
+The OGBench cells with 2, 3, 4 or 8 cubes (`double`, `triple`, `quadruple`, `octuple`) are not available yet.
 
 ### Info Dictionary
 
@@ -141,28 +143,18 @@ A complex manipulation scene with a single cube, two lock buttons, a drawer, and
 
 ---
 
-## Multiview Mode
-
-The Cube and Scene environments support rendering from multiple camera angles simultaneously:
-
-```python
-# Enable multiview rendering
-world = swm.World('swm/OGBCube-v0', num_envs=4, env_type='double', multiview=True)
-
-# Returns dict with 'front_pixels' and 'side_pixels' keys
-obs = world.reset()
-```
-
 ## Expert Policy
 
-The Cube and Scene environments include a built-in expert policy for data collection:
+The Cube and Scene environments include OGBench's data-collection oracles as an expert policy. Use it with `mode='data_collection'`:
 
 ```python
-from stable_worldmodel.envs.ogbench import ExpertPolicy
+from stable_worldmodel.policy import OGBenchExpert
 
-policy = ExpertPolicy()
-world.set_policy(policy)
+world = swm.World('swm/OGBCube-v0', num_envs=4, mode='data_collection')
+world.set_policy(OGBenchExpert())
 ```
+
+`from stable_worldmodel.envs.ogbench import ExpertPolicy` gives the same policy.
 
 ---
 
@@ -211,7 +203,7 @@ world = swm.World(
 
 | `maze_type` | Description |
 |-------------|-------------|
-| `arena` | Open arena with no walls |
+| `arena` | Open arena with no walls (not available yet) |
 | `medium` | Medium-sized maze |
 | `large` | Large maze (default) |
 | `giant` | Very large maze |
@@ -222,7 +214,7 @@ world = swm.World(
 | `maze_env_type` | Description |
 |-----------------|-------------|
 | `maze` | Navigate agent to goal position |
-| `ball` | Push a ball to the goal position |
+| `ball` | Push a ball to the goal position (not available yet) |
 
 ### Variation Space
 

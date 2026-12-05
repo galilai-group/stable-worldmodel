@@ -1,7 +1,6 @@
-from .cube_env import CubeEnv
-from .expert_policy import ExpertPolicy
-from .maze_env import MazeEnv
-from .scene_env import SceneEnv
+from stable_worldmodel.policy.experts.ogbench import (
+    OGBenchExpert as ExpertPolicy,
+)
 
 
-__all__ = ['CubeEnv', 'MazeEnv', 'SceneEnv', 'ExpertPolicy']
+__all__ = ['ExpertPolicy']

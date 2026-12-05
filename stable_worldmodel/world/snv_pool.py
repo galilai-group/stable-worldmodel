@@ -20,6 +20,7 @@ import torch
 from typing_extensions import deprecated
 
 from stable_worldmodel.envs.snv import RECORDS, Record
+from stable_worldmodel.utils import get_in as swm_get_in
 from stable_worldmodel.wrapper.default import _resolve_resample
 
 _INTERPOLATION = {0: 'nearest', 2: 'bilinear', 3: 'bicubic'}
@@ -217,6 +218,9 @@ class _LegacyEnv:
         return _LegacyVariation(self._pool, self._index, ())
 
     def __getattr__(self, name: str):
+        legacy = self._pool.record.legacy
+        if name in legacy:
+            return legacy[name](self._pool, self._index)
         if name in self._WRITES:
             raise NotImplementedError(
                 f'{name}: envs that run on stable-envs do not support '
@@ -293,21 +297,29 @@ class SnvPool:
     ):
         import stable_envs as snv
 
-        self.record: Record = RECORDS[env_name]
         self.spec = gym.spec(env_name)
-        self.env_name = self.record.env_name
-        if self.record.env_ids:
+        self.env_name = RECORDS[env_name].env_name
+        if RECORDS[env_name].env_ids:
             self.env_name = kwargs.get('env_id', self.env_name)
-        kwargs, variation = self.record.make_kwargs(kwargs)
+        record, kwargs, variation = RECORDS[env_name].resolve(kwargs)
+        self.record: Record = record
+        if self.record.specialize is not None:
+            self.env_name = self.record.env_name
         if image_shape is not None:
             image_shape = tuple(int(n) for n in image_shape)
+        size = self.record.render_size
+        if image_shape is not None and not self.record.pixel_observation:
             native = getattr(snv, self.record.cls).native_size
-            size = self.record.render_size
             square = image_shape[0] == image_shape[1]
             if native_render and square and native in (None, image_shape[0]):
                 size = image_shape[0]
+        if image_shape is not None or self.record.pixel_observation:
             kwargs.setdefault('size', size)
         self.env = snv.make(self.record.cls, num_envs=num_envs, **kwargs)
+        leaves = self.record.leaves
+        variation.update(
+            {leaves.get(k, k): v for k, v in self.record.leaf_defaults.items()}
+        )
         if variation:
             self.env.set_variation(variation)
         self.image_shape = image_shape
@@ -331,6 +343,9 @@ class SnvPool:
             for name, c in self.record.colors.items()
         }
         self._swm_space = None
+        self._target = None
+        self._pixel_obs = None
+        self._last_step: dict[str, np.ndarray] = {}
         spec = self.env.action_spec
         self._discrete = spec.discrete_n is not None
         if self._discrete:
@@ -369,12 +384,16 @@ class SnvPool:
         """Variation space of the env.
 
         It is the space of the stable-envs environment, or, for an id whose
-        record has ``colors``, the SWM space with the SWM leaf names.
+        record has ``colors`` or ``leaves``, the SWM space with the SWM leaf
+        names.
         """
-        if not self.record.colors:
+        if not (self.record.colors or self.record.leaves):
             return self.env.variation_space
         if self._swm_space is None:
-            self._swm_space = self._make_swm_space()
+            if self.record.leaves:
+                self._swm_space = self._make_leaf_space()
+            else:
+                self._swm_space = self._make_swm_space()
         return self._swm_space
 
     @property
@@ -412,6 +431,12 @@ class SnvPool:
                 k: v.cpu().numpy() for k, v in self._variation.items()
             }
             self._variation_np.update(self._colors)
+            space = self.variation_space if self.record.leaves else None
+            for name in self.record.leaves:
+                node = swm_get_in(space, name.split('.'))
+                self._variation_np[name] = self._variation_np[name].astype(
+                    node.dtype
+                )
         return self._variation_np
 
     def reset(
@@ -446,6 +471,18 @@ class SnvPool:
         colors = {}
         if self.record.colors:
             options, colors = self._color_options(options, rows, values, given)
+        after = None
+        if options and 'state' in options:
+            options = dict(options)
+            state = np.asarray(options.pop('state'))
+            if self.record.state_option is None:
+                raise NotImplementedError(
+                    f'{self.spec.id} on stable-envs does not take the state '
+                    'reset option'
+                )
+            options, after = self.record.state_option(self, state, options)
+        if self.record.leaves:
+            options = self._leaf_options(options)
         if mask is None and not isinstance(seed, list | tuple | np.ndarray):
             state = self.env.reset(
                 seed=None if seed is None else int(seed), options=options
@@ -453,6 +490,8 @@ class SnvPool:
         else:
             picked = np.where(rows & given, values, None)
             state = self.env.reset(seed=picked, options=options, rows=rows)
+        if after is not None:
+            state = after(state, rows)
         self.seeds[rows & given] = values[rows & given]
         self._colors.update(colors)
         if watch is not None:
@@ -466,8 +505,16 @@ class SnvPool:
             0, np.iinfo(np.int64).max, len(idx)
         )
         images = {}
+        frames = None
+        if self.image_shape is not None or self.record.pixel_observation:
+            frames = self.env.render()
+        self._last_step = {}
+        if self.record.pixel_observation:
+            self._pixel_obs = frames.cpu().numpy()
+        if self.record.target_frame:
+            self._set_target(idx, frames)
         if self.image_shape is not None:
-            images['pixels'] = self._frames('pixels', self.env.render()[idx])
+            images['pixels'] = self._frames('pixels', frames[idx])
         if self.record.goal:
             goal = self.env.goal_render_state(self._state)
             pick = torch.zeros(self.num_envs, dtype=torch.bool)
@@ -517,10 +564,17 @@ class SnvPool:
             tensor,
             rows=None if mask is None else rows,
             states=None,
-            frames=slice(-1, None) if self.image_shape else None,
+            frames=slice(-1, None)
+            if self.image_shape or self.record.pixel_observation
+            else None,
         )
         self._set_state(out['state'])
         keys = out.keys()
+        if self.record.pixel_observation:
+            self._pixel_obs = out['frames'][:, 0].cpu().numpy()
+        self._last_step = {
+            k: _numpy(out[k], b) for k in self.record.step_info if k in keys
+        }
         reward = (
             _numpy(out['reward'], b).astype(np.float64)
             if 'reward' in keys
@@ -613,6 +667,121 @@ class SnvPool:
             {k: swm_spaces.Dict(v) for k, v in groups.items()}
         )
 
+    def _make_leaf_space(self):
+        from stable_worldmodel import spaces as swm_spaces
+
+        groups: dict = {}
+        for name, path in self.record.leaves.items():
+            node = self.env.variation_space
+            for part in path.split('.'):
+                node = node[part]
+            default = self.record.leaf_defaults.get(name, node.init_value)
+            if hasattr(node, 'n'):
+                space = swm_spaces.Discrete(
+                    int(node.n), init_value=int(np.asarray(default).item())
+                )
+            else:
+                space = swm_spaces.Box(
+                    low=np.asarray(node.low, np.float64),
+                    high=np.asarray(node.high, np.float64),
+                    shape=tuple(node.shape),
+                    dtype=np.float64,
+                    init_value=np.asarray(default, np.float64).reshape(
+                        node.shape
+                    ),
+                )
+            *parents, leaf = name.split('.')
+            level = groups
+            for part in parents:
+                level = level.setdefault(part, {})
+            level[leaf] = space
+
+        def build(tree):
+            return swm_spaces.Dict(
+                {
+                    k: build(v) if isinstance(v, dict) else v
+                    for k, v in tree.items()
+                }
+            )
+
+        return build(groups)
+
+    def _leaf_options(self, options):
+        """Reset options with the SWM leaf names mapped to stable-envs.
+
+        A pinned leaf that the options neither sample nor set gets its SWM
+        default, as the SWM env read it at every reset.
+        """
+        out = dict(options or {})
+        leaves = self.record.leaves
+        sampled = []
+        if 'variation' in out:
+            names = out['variation']
+            if not isinstance(names, list | tuple):
+                raise ValueError(
+                    'the variation option must be a list or tuple of names'
+                )
+            sampled = self._watched(names)
+            out['variation'] = [leaves.get(n, n) for n in sampled]
+        values = {
+            leaves.get(k, k): v
+            for k, v in dict(out.get('variation_values', {})).items()
+        }
+        for name in self.record.pinned:
+            path = leaves.get(name, name)
+            if name not in sampled and path not in values:
+                node = swm_get_in(self.variation_space, name.split('.'))
+                values[path] = np.asarray(node.init_value)
+        if values:
+            out['variation_values'] = values
+        return out
+
+    def _set_target(self, idx, frames):
+        """Goal frames of the reset rows; zeros for rows without a goal."""
+        import stable_envs as snv
+
+        if self._target is None:
+            self._target = np.zeros(tuple(frames.shape), np.uint8)
+        mode = snv.get_field(self._state, 'task/mode').reshape(-1).cpu()
+        rows = [i for i in idx if not bool(mode[i])]
+        self._target[idx] = 0
+        if rows:
+            pick = torch.zeros(self.num_envs, dtype=torch.bool)
+            pick[rows] = True
+            goal = self.env.goal_render_state(self._state)
+            self._target[rows] = self.env.render(goal[pick]).cpu().numpy()
+
+    def set_task(self, rows, seed=None) -> dict[str, np.ndarray]:
+        """Give ``rows`` a new target mid-episode, as SWM's
+        ``set_new_target`` did.
+
+        The rows then score that target only, until their next reset. The
+        info of the pool does not change until the next step.
+
+        Args:
+            rows: A ``(num_envs,)`` bool mask or a sequence of row indices.
+            seed: None, or one seed per selected row.
+
+        Returns:
+            ``{column: (num_envs, ...) array}`` of the new state.
+
+        Raises:
+            ValueError: If the env was not made with
+                ``mode='data_collection'``.
+        """
+        if not hasattr(self.env, 'set_task'):
+            raise NotImplementedError(
+                f'{self.spec.id} on stable-envs has no set_task'
+            )
+        mode = getattr(self.env, 'source_config', {}).get('mode')
+        if mode != 'data_collection':
+            raise ValueError(
+                f"{self.spec.id}: set_task needs mode='data_collection'"
+            )
+        self._set_state(self.env.set_task(rows, seed=seed))
+        self._last_step = {}
+        return self._state_columns()
+
     def _color_options(self, options, rows, seeds, given):
         """Reset options for stable-envs, and the SWM colours they set.
 
@@ -693,6 +862,8 @@ class SnvPool:
         """
         if self.record.colors:
             leaves = self._color_leaves()
+        elif self.record.leaves:
+            leaves = list(self.record.leaves)
         else:
             leaves = list(self.env.variation_names)
         out = []
@@ -718,6 +889,8 @@ class SnvPool:
             leaf = values[:, offset : offset + width]
             torch_dtype = torch.from_numpy(np.empty(0, dtype)).dtype
             out[path] = leaf.reshape(-1, *shape).to(torch_dtype)
+        for name, path in self.record.leaves.items():
+            out[name] = out[path]
         return out
 
     def _frames(self, key: str, frames: torch.Tensor):
@@ -768,13 +941,23 @@ class SnvPool:
         b = self.num_envs
         state = self.state
         record = self.record
-        cols = {
-            k: _numpy(state[k], b) for k in (*record.observation, *record.info)
-        }
+        cols = {}
         if record.source_info:
             info = self.env.source_info(self._state)
-            for k in info.keys():
-                cols[k] = _numpy(info[k], b)
+            info = {k: _numpy(info[k], b) for k in info.keys()}
+            if record.source_map is not None:
+                info = record.source_map(record, info)
+            cols.update(info)
+        if record.pixel_observation:
+            cols['observation'] = self._pixel_obs
+        if record.target_frame:
+            cols['target'] = self._target
+        for k in (*record.observation, *record.info):
+            if k not in cols:
+                cols[k] = _numpy(state[k], b)
+        for k, v in self._last_step.items():
+            if k in cols:
+                cols[k] = v.astype(cols[k].dtype)
         self._columns = tuple(cols)
         if self._watch:
             values = self.variation_values()
@@ -791,7 +974,9 @@ class SnvPool:
         cols['id'] = self._ids.copy()
         if full or self._infos is None:
             infos: dict[str, Any] = {
-                k: np.empty((b, 1, *v.shape[1:]), v.dtype)
+                k: [[None] for _ in range(b)]
+                if v.dtype == object
+                else np.empty((b, 1, *v.shape[1:]), v.dtype)
                 for k, v in cols.items()
             }
             for k, v in images.items():
@@ -802,7 +987,12 @@ class SnvPool:
             infos['env_name'] = [[self.env_name] for _ in range(b)]
             self._infos = infos
         for k, v in cols.items():
-            if k in self._infos:
+            if k not in self._infos:
+                continue
+            if isinstance(self._infos[k], list):
+                for i in idx:
+                    self._infos[k][i][0] = v[i]
+            else:
                 self._infos[k][idx, 0] = v[idx]
         rows = torch.as_tensor(idx)
         for k, v in images.items():

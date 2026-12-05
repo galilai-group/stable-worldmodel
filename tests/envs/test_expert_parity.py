@@ -2,8 +2,10 @@
 experts, which read ``env.envs[i].unwrapped``."""
 
 import warnings
+from importlib.metadata import version
 
 import numpy as np
+import pytest
 
 import stable_worldmodel as swm
 from stable_worldmodel.policy import PushTWeakPolicy, TwoRoomExpert
@@ -54,3 +56,49 @@ def test_two_room_expert_gives_the_old_actions():
             atol=1e-6,
             seed=seed * 10,
         )
+
+
+def _ogbench_pair(env_id, new, old, steps, seed):
+    """Two pools from one seed: the new expert drives one, the old expert
+    (through ``env.envs[i].unwrapped``) the other."""
+    worlds = [
+        swm.World(
+            env_id, num_envs=3, image_shape=(8, 8), mode='data_collection'
+        )
+        for _ in range(2)
+    ]
+    new.set_env(worlds[0].envs)
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore', DeprecationWarning)
+        old.set_env(worlds[1].envs)
+    infos = [w.envs.reset(seed=seed)[1] for w in worlds]
+    for t in range(steps):
+        np.random.seed(t)
+        action = new.get_action(infos[0])
+        np.random.seed(t)
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore', DeprecationWarning)
+            expected = old.get_action(infos[1])
+        np.testing.assert_array_equal(action, expected, err_msg=str(t))
+        infos = [w.envs.step(action)[-1] for w in worlds]
+    for w in worlds:
+        w.close()
+
+
+@pytest.mark.parametrize('env_id', ['swm/OGBCube-v0', 'swm/OGBScene-v0'])
+@pytest.mark.parametrize('policy_type', ['markov_oracle', 'plan_oracle'])
+def test_ogbench_expert_gives_the_old_actions(env_id, policy_type):
+    pytest.importorskip('ogbench')
+    if version('mujoco') != '3.17.0':
+        pytest.skip('needs the ogbench extra')
+    from stable_worldmodel.policy import OGBenchExpert
+
+    from .legacy.ogbench_expert import ExpertPolicy as LegacyOGBenchExpert
+
+    _ogbench_pair(
+        env_id,
+        OGBenchExpert(policy_type=policy_type, seed=1),
+        LegacyOGBenchExpert(policy_type=policy_type, seed=1),
+        steps=120,
+        seed=0,
+    )
