@@ -33,6 +33,9 @@ FRAME_STEPS = 12
 # Raw MSE (uint8 scale) against the old renderer, same states. Piecewise
 # draws the same pixels; SimplePointMaze draws without Matplotlib.
 FRAME_MSE = {MAZE: 4.0, PIECEWISE: 0.01}
+# Drawn walls can touch the left edge of the arena, where stable-envs and
+# Matplotlib fill one pixel column differently.
+DRAWN_WALLS_FRAME_MSE = 8.0
 
 
 def _old_id(env_id):
@@ -96,22 +99,29 @@ def _olds(env_id, pool, **kwargs):
 
 class _MazePolicy:
     """Goes to the goal at full speed, with noise, so that it reaches the
-    goal and runs into walls."""
+    goal and runs into walls. With ``aim='wall'`` it goes to the centre of
+    the first wall instead, so that it runs into that wall."""
 
-    def __init__(self, pool, seed):
+    def __init__(self, pool, seed, aim='goal'):
         self.pool = pool
+        self.aim = aim
         self.rng = np.random.default_rng(seed)
 
     def get_action(self, infos):
         agent = self.pool.state.agent.position.cpu().numpy()
-        goal = self.pool.state.goal.position.cpu().numpy()
+        if self.aim == 'wall':
+            values = self.pool.variation_values()
+            corner = values['walls.positions'][:, 0]
+            target = corner + values['walls.shape'][:, 0] / 2
+        else:
+            target = self.pool.state.goal.position.cpu().numpy()
         noise = self.rng.normal(0.0, 0.15, agent.shape)
-        return np.clip(goal - agent + noise, -0.2, 0.2).astype(np.float32)
+        return np.clip(target - agent + noise, -0.2, 0.2).astype(np.float32)
 
 
-def _policy(env_id, pool, seed):
+def _policy(env_id, pool, seed, aim='goal'):
     if env_id == MAZE:
-        return _MazePolicy(pool, seed)
+        return _MazePolicy(pool, seed, aim)
     policy = PiecewiseExpert(action_noise=0.5, seed=seed)
     policy.set_env(pool)
     return policy
@@ -125,16 +135,16 @@ def _blocked(pool, before, after, action, i) -> bool:
     return inside and np.abs(move).max() > 1e-4 and (before == after).all()
 
 
-def _rollout(env_id, pool, steps, seed, **kwargs):
+def _rollout(env_id, pool, steps, seed, options=None, aim='goal', **kwargs):
     """Step ``pool`` and one old env per env from the same states.
 
     Returns the largest error of each compared value, the frame MSE of
     the first steps, the number of terminations and the number of steps
     that a wall blocked (SimplePointMaze).
     """
-    _, infos = pool.reset(seed=seed)
+    _, infos = pool.reset(seed=seed, options=options)
     olds = _olds(env_id, pool, **kwargs)
-    policy = _policy(env_id, pool, seed)
+    policy = _policy(env_id, pool, seed, aim)
     worst, frames = {}, []
     terminations = blocked = 0
     for k in range(steps):
@@ -191,9 +201,9 @@ def test_same_state_rollout_matches_the_old_env(env_id):
 
 
 @pytest.mark.parametrize(
-    'env_id, kwargs',
+    'env_id, kwargs, options, aim',
     [
-        (MAZE, {'show_goal': False}),
+        (MAZE, {'show_goal': False}, None, 'goal'),
         (
             MAZE,
             {
@@ -202,15 +212,17 @@ def test_same_state_rollout_matches_the_old_env(env_id):
                 'wall_min_size': 0.3,
                 'wall_max_size': 1.0,
             },
+            {'variation': ['walls', 'agent.position']},
+            'wall',
         ),
-        (PIECEWISE, {'grid_n': 3, 'render_target': True}),
+        (PIECEWISE, {'grid_n': 3, 'render_target': True}, None, 'goal'),
     ],
     ids=['show_goal', 'walls', 'grid_n'],
 )
-def test_settings_rollout_matches_the_old_env(env_id, kwargs):
+def test_settings_rollout_matches_the_old_env(env_id, kwargs, options, aim):
     pool = SnvPool(env_id, num_envs=3, **kwargs)
     worst, mse, terminations, blocked = _rollout(
-        env_id, pool, STEPS, 5, **kwargs
+        env_id, pool, STEPS, 5, options, aim, **kwargs
     )
     print(
         f'{env_id} {kwargs} worst: {worst}, frame MSE: {mse:.4f}, '
@@ -221,7 +233,7 @@ def test_settings_rollout_matches_the_old_env(env_id, kwargs):
     else:
         assert terminations > 0
     assert max(worst.values()) < 1e-5, worst
-    assert mse < FRAME_MSE[env_id]
+    assert mse < (DRAWN_WALLS_FRAME_MSE if options else FRAME_MSE[env_id])
     pool.close()
 
 
