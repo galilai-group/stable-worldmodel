@@ -187,31 +187,19 @@ for _swm_id, _gym_id in [
 ############
 
 
-register(
-    id='swm/PushT-Discrete-v1',
-    entry_point='stable_worldmodel.envs.pusht:PushTDiscrete',
-    discrete=True,
-)
-
-for _swm_id, _entry in [
-    (
-        'swm/CraftaxPixels-v1',
-        'stable_worldmodel.envs.craftax.craftax:CraftaxPixelsWrapper',
-    ),
-    (
-        'swm/CraftaxSymbolic-v1',
-        'stable_worldmodel.envs.craftax.craftax:CraftaxSymbolicWrapper',
-    ),
-    (
-        'swm/CraftaxClassicPixels-v1',
-        'stable_worldmodel.envs.craftax.craftax:CraftaxClassicPixelsWrapper',
-    ),
-    (
-        'swm/CraftaxClassicSymbolic-v1',
-        'stable_worldmodel.envs.craftax.craftax:CraftaxClassicSymbolicWrapper',
-    ),
+for _swm_id in [
+    'swm/PushT-Discrete-v1',
+    'swm/CraftaxPixels-v1',
+    'swm/CraftaxSymbolic-v1',
+    'swm/CraftaxClassicPixels-v1',
+    'swm/CraftaxClassicSymbolic-v1',
 ]:
-    register(id=_swm_id, entry_point=_entry, discrete=True)
+    register(
+        id=_swm_id,
+        entry_point='stable_worldmodel.envs.snv:SnvEnv',
+        discrete=True,
+        kwargs={'env_name': _swm_id},
+    )
 
 try:
     from stable_worldmodel.envs import ale  # noqa: F401

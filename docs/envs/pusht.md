@@ -141,10 +141,10 @@ world.collect('data/pusht_weak_expert.h5', episodes=100, seed=42)
 
 ### Discrete Action Space
 
-The policy automatically detects and handles discrete action spaces when using `swm/PushTDiscrete-v*` environments:
+The policy automatically detects and handles discrete action spaces when using `swm/PushT-Discrete-v1`. Its actions are `MultiDiscrete([16, 16])` polar bins (radius, angle) of `PolarQuantizer(16, 16, max_action_distance=1.0)`, which policies read as `policy.state.quantizer`. stable-envs has these bins only, so another `quantizer` raises `NotImplementedError`. The other PushT arguments apply as for `swm/PushT-v1`:
 
 ```python
-world = swm.World('swm/PushTDiscrete-v1', num_envs=4, image_shape=(64, 64))
+world = swm.World('swm/PushT-Discrete-v1', num_envs=4, image_shape=(64, 64))
 policy = WeakPolicy()  # Automatically uses quantized actions
 world.set_policy(policy)
 ```

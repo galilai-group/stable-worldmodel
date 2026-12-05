@@ -1,4 +1,5 @@
-"""``swm/PushT-v1`` on stable-envs' ``PushT``."""
+"""``swm/PushT-v1`` and ``swm/PushT-Discrete-v1`` on stable-envs' ``PushT``
+and ``PushTDiscrete``."""
 
 from __future__ import annotations
 
@@ -8,6 +9,7 @@ import gymnasium as gym
 import numpy as np
 import torch
 
+from stable_worldmodel.envs.quantizer import PolarQuantizer
 from stable_worldmodel.envs.snv.core import Adapter, Config, Record
 
 _WS = 512
@@ -102,6 +104,53 @@ PUSHT = Record(
     adapter=PushTAdapter,
 )
 
-RECORDS = {'swm/PushT-v1': PUSHT}
 
-__all__ = ['PUSHT', 'PushTAdapter', 'RECORDS']
+def _default_quantizer(quantizer) -> bool:
+    return (
+        isinstance(quantizer, PolarQuantizer)
+        and quantizer.action_shape == (16, 16)
+        and quantizer.max_action_distance == 1.0
+    )
+
+
+class PushTDiscreteAdapter(PushTAdapter):
+    """SWM PushT-Discrete settings on stable-envs.
+
+    The settings of :class:`PushTAdapter` apply. The actions are the polar
+    bins of ``PolarQuantizer(16, 16, max_action_distance=1.0)``, which
+    stable-envs has fixed; the state name ``quantizer`` gives it.
+
+    Raises:
+        NotImplementedError: If ``quantizer`` is another quantizer.
+    """
+
+    def configure(self, kwargs) -> Config:
+        kwargs = dict(kwargs)
+        quantizer = kwargs.pop('quantizer', None)
+        if quantizer is not None and not _default_quantizer(quantizer):
+            raise NotImplementedError(
+                'PushT-Discrete on stable-envs has fixed polar bins: '
+                'PolarQuantizer(16, 16, max_action_distance=1.0)'
+            )
+        return super().configure(kwargs)
+
+
+PUSHT_DISCRETE = replace(
+    PUSHT,
+    cls='PushTDiscrete',
+    names={
+        **PUSHT.names,
+        'quantizer': PolarQuantizer(16, 16, max_action_distance=1.0),
+    },
+    adapter=PushTDiscreteAdapter,
+)
+
+RECORDS = {'swm/PushT-v1': PUSHT, 'swm/PushT-Discrete-v1': PUSHT_DISCRETE}
+
+__all__ = [
+    'PUSHT',
+    'PUSHT_DISCRETE',
+    'PushTAdapter',
+    'PushTDiscreteAdapter',
+    'RECORDS',
+]

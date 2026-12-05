@@ -1,5 +1,4 @@
 from .env import PushT
-from .env_discrete import PushTDiscrete
 
 
 def __getattr__(name):
@@ -7,6 +6,10 @@ def __getattr__(name):
         from .expert_policy import WeakPolicy
 
         return WeakPolicy
+    if name == 'PushTDiscrete':
+        from .env_discrete import PushTDiscrete
+
+        return PushTDiscrete
     raise AttributeError(name)
 
 

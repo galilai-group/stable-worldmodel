@@ -44,6 +44,17 @@ def test_pusht_weak_policy_gives_the_old_actions():
     )
 
 
+def test_pusht_discrete_weak_policy_gives_the_old_actions():
+    _compare(
+        'swm/PushT-Discrete-v1',
+        PushTWeakPolicy(dist_constraint=50, seed=3),
+        LegacyWeakPolicy(dist_constraint=50, seed=3),
+        steps=20,
+        atol=0,
+        seed=0,
+    )
+
+
 def test_two_room_expert_gives_the_old_actions():
     for seed in range(4):
         _compare(

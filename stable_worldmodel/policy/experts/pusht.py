@@ -46,7 +46,7 @@ class PushTWeakPolicy(BasePolicy):
 
     def get_action(self, info_dict, **kwargs):
         assert hasattr(self, 'env'), 'Environment not set for the policy'
-        agent, block, scale, envs = self._positions()
+        agent, block, scale, quantizers = self._positions()
         noise = self.rng.uniform(-1, 1, size=agent.shape)
         target = np.clip(
             agent + noise * scale,
@@ -57,21 +57,23 @@ class PushTWeakPolicy(BasePolicy):
         actions = np.zeros(self.env.action_space.shape, dtype=np.float32)
         for i in range(len(agent)):
             actions[i] = (
-                envs[i].quantizer.quantize(action[i])
+                quantizers[i].quantize(action[i])
                 if self.discrete
                 else action[i]
             )
         return actions
 
     def _positions(self):
-        """Agent and block positions ``(n, 2)``, action scale and envs."""
+        """Agent and block positions ``(n, 2)``, action scale and the
+        quantizer of each env (None for continuous actions)."""
         from stable_worldmodel.world.snv_pool import SnvPool
 
         if isinstance(self.env, SnvPool):
             s = self.state
             agent = s.agent.position.cpu().numpy().astype(np.float64)
             block = s.block.position.cpu().numpy().astype(np.float64)
-            return agent, block, s.action_scale, None
+            quantizer = s.quantizer if self.discrete else None
+            return agent, block, s.action_scale, [quantizer] * len(agent)
         if hasattr(self.env, 'envs'):
             envs = [e.unwrapped for e in self.env.envs]
         else:
@@ -82,4 +84,5 @@ class PushTWeakPolicy(BasePolicy):
                 envs = [base_env]
         agent = np.array([tuple(e.agent.position) for e in envs], np.float64)
         block = np.array([tuple(e.block.position) for e in envs], np.float64)
-        return agent, block, envs[0].action_scale, envs
+        quantizers = [e.quantizer if self.discrete else None for e in envs]
+        return agent, block, envs[0].action_scale, quantizers

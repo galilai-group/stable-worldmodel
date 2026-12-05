@@ -1,54 +1,29 @@
-from gymnasium import spaces
+"""Deprecated: make PushT-Discrete with ``gym.make('swm/PushT-Discrete-v1')``.
 
-from ..quantizer import PolarQuantizer
-from .env import PushT
+``swm/PushT-Discrete-v1`` runs on stable-envs. ``PushTDiscrete`` makes
+the same env as ``gym.make`` for one release.
+"""
 
+import warnings
 
-DEFAULT_VARIATIONS = (
-    'agent.start_position',
-    'block.start_position',
-    'block.angle',
+from stable_worldmodel.envs.snv.env import SnvEnv
+
+warnings.warn(
+    'stable_worldmodel.envs.pusht.env_discrete is deprecated; make the env '
+    "with gym.make('swm/PushT-Discrete-v1')",
+    DeprecationWarning,
+    stacklevel=2,
 )
 
 
-class PushTDiscrete(PushT):
-    metadata = {
-        'render_modes': ['human', 'rgb_array'],
-        'video.frames_per_second': 10,
-        'render_fps': 10,
-    }
-    reward_range = (0.0, 1.0)
+class PushTDiscrete(SnvEnv):
+    """``gym.make('swm/PushT-Discrete-v1', **kwargs)``, without the
+    Gymnasium wrappers."""
 
-    def __init__(
-        self,
-        quantizer=None,
-        block_cog=None,
-        damping=None,
-        render_action=False,
-        resolution=224,
-        with_target=True,
-        render_mode='rgb_array',
-        relative=True,
-        init_value=None,
-    ):
+    def __init__(self, render_mode='rgb_array', **kwargs):
         super().__init__(
-            block_cog=block_cog,
-            damping=damping,
-            render_action=render_action,
-            resolution=resolution,
-            with_target=with_target,
-            render_mode=render_mode,
-            relative=relative,
-            init_value=init_value,
+            'swm/PushT-Discrete-v1', render_mode=render_mode, **kwargs
         )
 
-        # override action space to be discrete
-        # rem: new actions are discrete bin
-        self.quantizer = quantizer or PolarQuantizer(
-            16, 16, max_action_distance=1.0
-        )
-        self.action_space = spaces.MultiDiscrete(self.quantizer.action_shape)
 
-    def step(self, quantized_action):
-        action = self.quantizer.dequantize(quantized_action)
-        return super().step(action)
+__all__ = ['PushTDiscrete']
