@@ -322,17 +322,34 @@ def _assert_same(new, old, exact=True):
                 )
 
 
+def _same(a, b, exact, msg):
+    if exact:
+        np.testing.assert_array_equal(a, b, err_msg=msg)
+    else:
+        np.testing.assert_allclose(a, b, rtol=1e-9, atol=1e-12, err_msg=msg)
+
+
+@pytest.mark.parametrize('physics', [False, True], ids=['default', 'physics'])
 @pytest.mark.parametrize('env_id', IDS)
-def test_same_state_rollout_matches_the_old_env(env_id):
+def test_same_state_rollout_matches_the_old_env(env_id, physics):
     """Each step writes the new ``qpos`` and ``qvel`` into the old env and
-    steps both with the same action, for 200 steps."""
+    steps both with the same action, for 200 steps, at the default leaves
+    and at the physics values of ``PHYSICS``."""
     n = 2
+    options = {'variation_values': PHYSICS[env_id]} if physics else None
+    exact = not physics
     pool = SnvPool(env_id, num_envs=n)
     old = [_old(env_id) for _ in range(n)]
-    _, infos = pool.reset(seed=11)
+    _, infos = pool.reset(seed=11, options=options)
     for i, env in enumerate(old):
-        obs, _ = env.reset(seed=11 + i)
-        np.testing.assert_array_equal(infos['observation'][i, 0], obs)
+        obs, _ = env.reset(seed=11 + i, options=options)
+        _same(infos['observation'][i, 0], obs, exact, 'reset')
+    if physics:
+        values = pool.variation_values()
+        for name, value in PHYSICS[env_id].items():
+            np.testing.assert_array_equal(values[name][:, 0], value[0])
+            state = pool.state[f'physics.{name}']
+            np.testing.assert_array_equal(state.numpy().reshape(n), value[0])
     contact = False
     for t, action in enumerate(_actions(pool.action_space, STEPS, 12), 1):
         for i, env in enumerate(old):
@@ -340,39 +357,14 @@ def test_same_state_rollout_matches_the_old_env(env_id):
         _, reward, terminated, _, infos = pool.step(action)
         for i, env in enumerate(old):
             obs, old_reward, old_terminated, _, info = env.step(action[i])
-            np.testing.assert_array_equal(
-                infos['observation'][i, 0], obs, err_msg=f'{t} {i}'
-            )
-            assert infos['reward'][i, 0] == old_reward, (t, i)
+            _same(infos['observation'][i, 0], obs, exact, f'{t} {i}')
+            _same(infos['reward'][i, 0], old_reward, exact, f'reward {t}')
             assert bool(terminated[i]) == old_terminated, (t, i)
             for key in ('qpos', 'qvel', 'success'):
-                np.testing.assert_array_equal(
-                    infos[key][i, 0], info[key], err_msg=f'{key} {t} {i}'
-                )
+                _same(infos[key][i, 0], info[key], exact, f'{key} {t} {i}')
             contact |= env.env.physics.data.ncon > 0
     if env_id in CONTACT:
         assert contact
-    pool.close()
-    for env in old:
-        env.close()
-
-
-@pytest.mark.parametrize('env_id', IDS)
-def test_physics_values_match_the_old_env(env_id):
-    pool = SnvPool(env_id, num_envs=2)
-    old = [_old(env_id) for _ in range(2)]
-    options = {'variation_values': PHYSICS[env_id]}
-    actions = _actions(pool.action_space, 40, seed=1)
-    _assert_same(
-        _pool_rollout(pool, actions, seed=2, options=options),
-        _old_rollout(old, actions, 2, options),
-        exact=False,
-    )
-    values = pool.variation_values()
-    for name, value in PHYSICS[env_id].items():
-        np.testing.assert_allclose(values[name][:, 0], value[0])
-        state = pool.state[f'physics.{name}']
-        np.testing.assert_allclose(state.numpy().reshape(2), value[0])
     pool.close()
     for env in old:
         env.close()
@@ -703,14 +695,24 @@ def test_old_import_paths():
         warnings.simplefilter('ignore', DeprecationWarning)
         from stable_worldmodel.envs.dmcontrol import ExpertPolicy, cheetah
         from stable_worldmodel.envs.dmcontrol import expert_policy
+        from stable_worldmodel.envs.dmcontrol import acrobot, dmcontrol
     assert ExpertPolicy is DMCExpertPolicy
-    for module in (cheetah, expert_policy):
+    assert dmcontrol.DMControlWrapper is SnvEnv
+    for module in (cheetah, acrobot, dmcontrol, expert_policy):
         with pytest.warns(DeprecationWarning, match='deprecated'):
             importlib.reload(module)
     with pytest.warns(DeprecationWarning, match='deprecated'):
         env = cheetah.CheetahDMControlWrapper(task='flip')
     assert isinstance(env, SnvEnv)
     assert env._pool.cls == 'DMCCheetahFlip'
+    env.close()
+    with pytest.warns(DeprecationWarning, match='deprecated'):
+        env = cheetah.CheetahDMControlWrapper('run-backward', 3)
+    assert env._pool.cls == 'DMCCheetahRunBackward'
+    env.close()
+    with pytest.warns(DeprecationWarning, match='deprecated'):
+        env = acrobot.AcrobotDMControlWrapper(None, None, 'rgb_array')
+    assert env.render_mode == 'rgb_array'
     env.close()
 
 
