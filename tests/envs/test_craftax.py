@@ -384,9 +384,34 @@ def test_old_import_path():
         from stable_worldmodel.envs.craftax import craftax as old
     with pytest.warns(DeprecationWarning, match='deprecated'):
         importlib.reload(old)
-    env = old.CraftaxClassicSymbolicWrapper(seed=7)
+    ref, _ = legacy.CraftaxClassicSymbolicWrapper(seed=7).reset()
+    with pytest.warns(DeprecationWarning, match='CraftaxClassicSymbolic'):
+        env = old.CraftaxClassicSymbolicWrapper(seed=7)
     assert isinstance(env, SnvEnv)
     obs, _ = env.reset()
-    ref, _ = legacy.CraftaxClassicSymbolicWrapper(seed=7).reset()
     np.testing.assert_array_equal(obs, ref)
     env.close()
+    with pytest.warns(DeprecationWarning, match='CraftaxWrapper'):
+        env = old.CraftaxWrapper('Craftax-Classic-Symbolic-v1', (1345,), 7)
+    assert isinstance(env, SnvEnv)
+    obs, _ = env.reset()
+    np.testing.assert_array_equal(obs, ref)
+    env.close()
+    with pytest.raises(NotImplementedError, match='CraftaxWrapper'):
+        old.CraftaxWrapper('Craftax-Other-v1', (3,))
+
+
+def test_craftax_env_is_the_upstream_env():
+    env_id = 'swm/CraftaxClassicSymbolic-v1'
+    ref = OLD[env_id]().craftax_env
+    env = gym.make(env_id)
+    upstream = env.unwrapped.craftax_env
+    assert type(upstream) is type(ref)
+    assert upstream.num_actions == ref.num_actions
+    assert upstream is env.unwrapped.craftax_env
+    env.close()
+    world = swm.World(env_id, num_envs=2, add_pixels=False)
+    with pytest.warns(DeprecationWarning, match='unwrapped'):
+        unwrapped = world.envs.envs[1].unwrapped
+    assert type(unwrapped.craftax_env) is type(ref)
+    world.close()
