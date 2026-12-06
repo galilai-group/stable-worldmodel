@@ -60,6 +60,10 @@ jobs:
     env:
       MUJOCO_GL: osmesa
       PYOPENGL_PLATFORM: osmesa
+      # The OGBench tests build many envs in one process. Envs without worker
+      # processes and two malloc arenas keep it in the runner's 16 GB.
+      STABLE_ENVS_WORKERS: 0
+      MALLOC_ARENA_MAX: 2
     steps:
     - uses: actions/checkout@v5
     - name: System deps for MuJoCo/OpenGL
