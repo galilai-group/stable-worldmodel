@@ -1,4 +1,4 @@
-"""The swm Craftax ids on stable-envs against the SWM wrappers they replace.
+"""The swm Craftax ids on stable-envs against the old SWM wrappers.
 
 The old wrappers (``legacy/craftax.py``) step upstream Craftax, so they are
 the reference for observations, rewards, flags, info and frames. The
