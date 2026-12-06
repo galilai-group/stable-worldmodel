@@ -1,9 +1,9 @@
 import numpy as np
 
-from stable_worldmodel.policy import BasePolicy
+from stable_worldmodel.policy.experts.base import SeededPolicy
 
 
-class PushTWeakPolicy(BasePolicy):
+class PushTWeakPolicy(SeededPolicy):
     """Collection policy for PushT: random actions near the block.
 
     Each action moves the agent target by a random offset, clipped to a
@@ -22,15 +22,6 @@ class PushTWeakPolicy(BasePolicy):
         self.discrete = False
         assert self.dist_constraint > 0, 'dist_constraint must be positive.'
         self.set_seed(seed)
-
-    def set_seed(self, seed: int | None) -> None:
-        """Set the random seed for action sampling.
-
-        Args:
-            seed: The seed value.
-        """
-        self.seed = seed
-        self.rng = np.random.default_rng(seed)
 
     def set_env(self, env):
         self.env = env

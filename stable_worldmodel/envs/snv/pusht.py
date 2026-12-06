@@ -14,6 +14,7 @@ from stable_worldmodel.envs.snv.core import (
     Adapter,
     Config,
     Native,
+    SET_STATE,
     Record,
     VariationMap,
     refused,
@@ -34,8 +35,7 @@ def _proprio(vector):
 
 
 def _seven(value):
-    """A PushT state of 7 values; 5 values get zero agent velocity, as
-    the SWM env's ``_set_state`` gave them."""
+    """A PushT state of 7 values; 5 values get zero agent velocity."""
     value = np.asarray(value, np.float64)
     if value.shape[-1:] == (5,):
         pad = np.zeros((*value.shape[:-1], 2))
@@ -57,11 +57,8 @@ class PushTAdapter(Adapter):
     """
 
     source_columns = True
-    dataset_callables = frozenset({'_set_state', '_set_goal_state'})
-    legacy = {
-        '_set_state': refused('_set_state'),
-        '_set_goal_state': refused('_set_goal_state'),
-    }
+    dataset_callables = frozenset(SET_STATE)
+    legacy = {name: refused(name) for name in SET_STATE}
 
     def make_variation(self) -> VariationMap:
         return Native(default=DEFAULT_VARIATIONS)

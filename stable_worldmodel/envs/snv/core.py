@@ -24,7 +24,7 @@ if TYPE_CHECKING:
     from stable_worldmodel.world.snv_pool import SnvPool
 
 NO_DATASET_MAPPING = (
-    'dataset-driven evaluation on stable-envs is not mapped for this id yet'
+    'dataset-driven evaluation on stable-envs is not mapped for this id'
 )
 """Text of the error that ``evaluate(dataset=...)`` raises for an id
 without a dataset mapping."""
@@ -213,11 +213,8 @@ def _mix(x: np.ndarray) -> np.ndarray:
 
 
 def _seeded_bits(seeds, tag: int, count: int) -> np.ndarray:
-    """``(n, count)`` uint64 hash values of ``(seed, tag, k)``.
-
-    The value of a row depends only on its seed, ``tag`` and ``k``, so
-    the same seed gives the same values in any batch.
-    """
+    """``(n, count)`` uint64 hash values of ``(seed, tag, k)``; a row's
+    values depend only on its seed, so they are the same in any batch."""
     seeds = np.asarray(seeds, np.int64).astype(np.uint64)
     key = _mix(_mix(seeds + _GOLDEN) ^ np.uint64(tag & (2**64 - 1)))
     k = np.arange(1, count + 1, dtype=np.uint64)
@@ -284,6 +281,10 @@ def swm_box(low, high, init_value, shape=None, dtype=np.float32):
         dtype=dtype,
         init_value=np.asarray(init_value, dtype),
     )
+
+
+SET_STATE = ('_set_state', '_set_goal_state')
+"""The SWM env methods that set the start and the goal state of an env."""
 
 
 def refused(name: str, use: str = 'reset with options instead') -> Callable:
@@ -591,13 +592,8 @@ class VariationMap:
         return out, pending
 
     def _snv_names(self, request) -> tuple[list[str], dict]:
-        """stable-envs ``variation`` names of the SWM names ``request``.
-
-        Returns:
-            The names, and ``{stable-envs leaf: value}`` of the leaves that
-            ``'all'`` names but the map does not have; they keep their
-            installed values.
-        """
+        """stable-envs names of ``request``, and ``{leaf: installed value}``
+        of the leaves that ``'all'`` names but the map does not have."""
         out, kept = [], {}
         for name in request:
             paths = [
@@ -637,6 +633,22 @@ class VariationMap:
             out.append(group if group in full else p)
         return list(dict.fromkeys(out))
 
+    def installed_leaf(self, path: str, rows=None):
+        """``(num_envs, ...)`` values of the stable-envs variation leaf
+        ``path`` in ``rows``, by default the installed variation.
+
+        Raises:
+            KeyError: If the class has no such variation leaf.
+        """
+        if path not in self._snv_layout:
+            raise KeyError(
+                f'{type(self._env).__name__} has no variation leaf {path!r}'
+            )
+        if rows is None:
+            rows = self._env.get_variation()
+        offset, width, shape = self._snv_layout[path]
+        return rows[:, offset : offset + width].reshape(-1, *shape)
+
     def _installed(self, paths) -> dict[str, np.ndarray]:
         """``{stable-envs leaf: (num_envs, ...) value}`` of the installed
         variation, and the defaults of reset leaves."""
@@ -646,22 +658,16 @@ class VariationMap:
             if path in self._snv_layout:
                 if rows is None:
                     rows = self._env.get_variation().detach().cpu().numpy()
-                offset, width, shape = self._snv_layout[path]
                 node = _walk(self._env.variation_space, path)
                 dtype = np.int64 if hasattr(node, 'n') else node.dtype
-                value = rows[:, offset : offset + width].reshape(-1, *shape)
-                out[path] = value.astype(dtype)
+                out[path] = self.installed_leaf(path, rows).astype(dtype)
             elif path in self._reset_defaults:
                 out[path] = self._reset_defaults[path]
         return out
 
     def _sample(self, name, space, idx, seeds, given) -> np.ndarray:
-        """Draws of one held leaf for the rows ``idx``.
-
-        A row with a seed draws from a hash of its seed and the leaf name,
-        so the same seed gives the same value; the other rows draw from
-        the pool's generator.
-        """
+        """Draws of one held leaf for the rows ``idx``; a seeded row draws
+        from a hash of its seed and the leaf name."""
         size = _size(space)
         u = np.empty((len(idx), size))
         seeded = given[idx]
@@ -697,11 +703,7 @@ class VariationMap:
 
 
 def _default_space(env, path: str, dtype=None):
-    """SWM space of the stable-envs variation or reset leaf ``path``.
-
-    Raises:
-        ValueError: If the class has no such leaf.
-    """
+    """SWM space of the stable-envs variation or reset leaf ``path``."""
     if path in env.variation_names:
         return _swm_space(_walk(env.variation_space, path), dtype=dtype)
     for leaf in env.reset_leaves:
@@ -1006,7 +1008,7 @@ class Adapter:
         cols = {}
         if self.source_columns:
             info = source()
-            cols = {k: info[k] for k in info.keys()}
+            cols = dict(info)
         for k in names:
             if k not in cols:
                 cols[k] = state[k]
@@ -1100,6 +1102,7 @@ __all__ = [
     'Native',
     'Record',
     'Renamed',
+    'SET_STATE',
     'SwmHeld',
     'VariationMap',
     'first_column',
