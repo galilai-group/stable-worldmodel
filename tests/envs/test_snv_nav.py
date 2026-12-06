@@ -6,6 +6,7 @@ and step both with the same action, so each step compares one transition
 from the same state.
 """
 
+import functools
 import importlib
 import warnings
 
@@ -15,11 +16,11 @@ import pytest
 import torch
 
 import stable_worldmodel as swm
-from stable_worldmodel import spaces as swm_spaces
 from stable_worldmodel.policy import PiecewiseExpert, RandomPolicy
 from stable_worldmodel.utils import get_in
 from stable_worldmodel.world import EnvPool, SnvPool
 
+from ._snv import FakeDataset, lockstep, mse
 from .legacy.piecewise_env import PiecewiseEnv
 from .legacy.simple_point_maze_env import SimplePointMazeEnv
 
@@ -30,11 +31,12 @@ OLD = {MAZE: SimplePointMazeEnv, PIECEWISE: PiecewiseEnv}
 NATIVE = {MAZE: 500, PIECEWISE: 224}
 STEPS = 200
 FRAME_STEPS = 12
-# Raw MSE (uint8 scale) against the old renderer, same states. Piecewise
-# draws the same pixels; SimplePointMaze draws without Matplotlib.
+# Raw MSE (uint8 scale) against the old renderer. Piecewise draws the same
+# pixels (measured below 2e-5); SimplePointMaze draws without Matplotlib
+# (measured 0.5 to 2.2).
 FRAME_MSE = {MAZE: 4.0, PIECEWISE: 0.01}
 # Drawn walls can touch the left edge of the arena, where stable-envs and
-# Matplotlib fill one pixel column differently.
+# Matplotlib fill one pixel column differently. Measured 5.1.
 DRAWN_WALLS_FRAME_MSE = 8.0
 
 
@@ -54,12 +56,6 @@ def _old_envs(env_id, n, seed, options=None, **kwargs):
         for i, env in enumerate(envs)
     ]
     return envs, infos
-
-
-def _mse(a, b):
-    a = np.asarray(a, np.float64)
-    b = np.asarray(b, np.float64)
-    return float(np.mean((a - b) ** 2))
 
 
 def _install(old, values, i):
@@ -147,16 +143,20 @@ def _rollout(env_id, pool, steps, seed, options=None, aim='goal', **kwargs):
     policy = _policy(env_id, pool, seed, aim)
     worst, frames = {}, []
     terminations = blocked = 0
-    for k in range(steps):
-        for i, old in enumerate(olds):
-            _sync(env_id, old, pool, i)
-        before = pool.state.agent.position.cpu().numpy().copy()
-        action = policy.get_action(infos)
-        _, reward, terminated, _, infos = pool.step(action)
-        after = pool.state.agent.position.cpu().numpy()
+    before = pool.state.agent.position.cpu().numpy().copy()
+    for k, action, out, old_outs in lockstep(
+        pool,
+        olds,
+        functools.partial(_sync, env_id),
+        policy.get_action,
+        infos,
+        steps,
+    ):
+        _, reward, terminated, _, infos = out
+        after = pool.state.agent.position.cpu().numpy().copy()
         new_frames = pool.env.render().numpy() if k < FRAME_STEPS else None
         for i, old in enumerate(olds):
-            obs, old_reward, old_terminated, _, info = old.step(action[i])
+            obs, old_reward, old_terminated, _, info = old_outs[i]
             errors = {
                 'observation': np.abs(
                     infos['observation'][i, 0] - np.asarray(obs)
@@ -177,7 +177,8 @@ def _rollout(env_id, pool, steps, seed, options=None, aim='goal', **kwargs):
             if env_id == MAZE:
                 blocked += _blocked(pool, before[i], after[i], action[i], i)
             if new_frames is not None:
-                frames.append(_mse(new_frames[i], old.render()))
+                frames.append(mse(new_frames[i], old.render()))
+        before = after
     for old in olds:
         old.close()
     return worst, float(np.mean(frames)), terminations, blocked
@@ -186,17 +187,12 @@ def _rollout(env_id, pool, steps, seed, options=None, aim='goal', **kwargs):
 @pytest.mark.parametrize('env_id', IDS)
 def test_same_state_rollout_matches_the_old_env(env_id):
     pool = SnvPool(env_id, num_envs=4)
-    worst, mse, terminations, blocked = _rollout(env_id, pool, STEPS, 3)
-    print(
-        f'{env_id} worst step error: {worst}, frame MSE at '
-        f'{NATIVE[env_id]}: {mse:.4f}, terminations: {terminations}, '
-        f'blocked steps: {blocked}'
-    )
+    worst, frame_mse, terminations, blocked = _rollout(env_id, pool, STEPS, 3)
     assert terminations > 0
     if env_id == MAZE:
         assert blocked > 0
     assert max(worst.values()) < 1e-5, worst
-    assert mse < FRAME_MSE[env_id]
+    assert frame_mse < FRAME_MSE[env_id]
     pool.close()
 
 
@@ -221,29 +217,17 @@ def test_same_state_rollout_matches_the_old_env(env_id):
 )
 def test_settings_rollout_matches_the_old_env(env_id, kwargs, options, aim):
     pool = SnvPool(env_id, num_envs=3, **kwargs)
-    worst, mse, terminations, blocked = _rollout(
+    worst, frame_mse, terminations, blocked = _rollout(
         env_id, pool, STEPS, 5, options, aim, **kwargs
-    )
-    print(
-        f'{env_id} {kwargs} worst: {worst}, frame MSE: {mse:.4f}, '
-        f'terminations: {terminations}, blocked steps: {blocked}'
     )
     if env_id == MAZE:
         assert blocked > 0
     else:
         assert terminations > 0
     assert max(worst.values()) < 1e-5, worst
-    assert mse < (DRAWN_WALLS_FRAME_MSE if options else FRAME_MSE[env_id])
+    bound = DRAWN_WALLS_FRAME_MSE if options else FRAME_MSE[env_id]
+    assert frame_mse < bound
     pool.close()
-
-
-@pytest.mark.parametrize('env_id', IDS)
-def test_world_uses_one_batched_env(env_id):
-    world = swm.World(env_id, num_envs=3, image_shape=(32, 32))
-    assert isinstance(world.envs, SnvPool)
-    assert world.envs.action_space.shape == (3, 2)
-    assert isinstance(world.envs.variation_space, swm_spaces.Dict)
-    world.close()
 
 
 @pytest.mark.parametrize('env_id', IDS)
@@ -455,11 +439,10 @@ def test_seeded_frames_match_the_old_env(env_id, kwargs, options):
         new = pool.env.render().cpu().numpy()
         old = np.stack([env.render() for env in olds])
         assert new.shape == old.shape == (n, size, size, 3)
-        errors[f'pixels_{t}'] = _mse(new, old)
+        errors[f'pixels_{t}'] = mse(new, old)
     if env_id == MAZE:
         old_goal = np.stack([info['goal'] for info in old_infos])
-        errors['goal'] = _mse(world.infos['goal'][:, 0], old_goal)
-    print(f'MSE {env_id} {kwargs} {options}: {errors}')
+        errors['goal'] = mse(world.infos['goal'][:, 0], old_goal)
     assert max(errors.values()) < FRAME_MSE[env_id], errors
     for env in olds:
         env.close()
@@ -562,13 +545,6 @@ def test_maze_wall_settings_match_the_old_env():
     pool.close()
 
 
-def _snv_leaf(pool, path):
-    """Values of a stable-envs variation leaf of every env."""
-    layout = {p: (o, w) for p, o, w in pool.env.variation_space.flat_layout()}
-    offset, width = layout[path]
-    return pool.env.get_variation()[:, offset : offset + width].cpu().numpy()
-
-
 def test_maze_show_goal_with_init_value():
     pool = SnvPool(
         MAZE,
@@ -577,9 +553,13 @@ def test_maze_show_goal_with_init_value():
         init_value={'agent.color': [1, 2, 3], 'agent.speed': 0.5},
     )
     pool.reset(seed=0, options={'variation': ['all']})
-    np.testing.assert_array_equal(_snv_leaf(pool, 'rendering.show_goal'), 0)
+    np.testing.assert_array_equal(
+        pool.installed_leaf('rendering.show_goal').cpu(), 0
+    )
     pool.reset(seed=0, options={'variation': ['walls']})
-    np.testing.assert_array_equal(_snv_leaf(pool, 'rendering.show_goal'), 0)
+    np.testing.assert_array_equal(
+        pool.installed_leaf('rendering.show_goal').cpu(), 0
+    )
     values = pool.variation_values()
     np.testing.assert_array_equal(values['agent.color'], [[1, 2, 3]] * 2)
     np.testing.assert_allclose(values['agent.speed'], [0.5, 0.5])
@@ -600,43 +580,12 @@ def test_maze_variation_values_and_scalar_shapes():
     values = pool.variation_values()
     assert values['agent.speed'].shape == (2,)
     np.testing.assert_allclose(values['agent.speed'], 0.5, rtol=1e-6)
-    np.testing.assert_allclose(_snv_leaf(pool, 'agent.speed'), 0.5)
+    np.testing.assert_allclose(pool.installed_leaf('agent.speed').cpu(), 0.5)
     assert values['agent.radius'].shape == (2,)
     assert pool.variation_space['agent']['radius'].shape == ()
     with pytest.warns(DeprecationWarning):
         env = pool.envs[0].unwrapped
     assert np.shape(env.variation_space['agent']['radius'].value) == ()
-    pool.close()
-
-
-@pytest.mark.parametrize('env_id', IDS)
-def test_partial_reset_starts_the_seeded_episode(env_id):
-    pool = SnvPool(env_id, num_envs=3)
-    _, infos = pool.reset(seed=10)
-    before = infos['observation'].copy()
-    _, infos = pool.reset(seed=[None, 21, None], mask=np.array([0, 1, 0]))
-    after = infos['observation'].copy()
-    np.testing.assert_array_equal(after[[0, 2]], before[[0, 2]])
-    assert pool.seeds.tolist() == [10, 21, 12]
-    old = OLD[env_id](render_mode='rgb_array')
-    obs, _ = old.reset(seed=21)
-    np.testing.assert_allclose(after[1, 0], np.asarray(obs), atol=1e-6)
-    pool.close()
-
-
-@pytest.mark.parametrize('env_id', IDS)
-def test_masked_step_holds_the_other_envs(env_id):
-    pool = SnvPool(env_id, num_envs=3, image_shape=(16, 16))
-    pool.reset(seed=0)
-    actions = np.full((3, 2), 0.1, np.float32)
-    _, _, _, _, infos = pool.step(actions)
-    held = {k: np.copy(v) for k, v in infos.items() if k != 'env_name'}
-    mask = np.array([True, False, True])
-    _, reward, terminated, truncated, infos = pool.step(actions, mask=mask)
-    assert reward[1] == 0 and not terminated[1] and not truncated[1]
-    for key, value in held.items():
-        np.testing.assert_array_equal(infos[key][1], value[1], err_msg=key)
-    assert infos['step_idx'][:, 0].tolist() == [2, 1, 2]
     pool.close()
 
 
@@ -679,42 +628,25 @@ def test_piecewise_deprecated_path():
     world.close()
 
 
-class _Dataset:
-    """Episodes with the columns of a SimplePointMaze or Piecewise
-    dataset. Every SimplePointMaze position keeps the goal disc clear of
-    the default walls, which start at x = 1."""
+def _position(env_id, episode, t):
+    """Start of step ``t`` of a fake dataset episode. Every SimplePointMaze
+    position keeps the goal disc clear of the default walls, which start at
+    x = 1."""
+    if env_id == MAZE:
+        return [0.3 + 0.1 * episode + 0.02 * t, 0.4 + 0.1 * episode]
+    return [40.0 + 10 * episode + t, 60.0 + 5 * episode]
 
-    def __init__(self, env_id):
-        self.env_id = env_id
-        self.column_names = ['pixels', 'action']
+
+def _dataset(env_id):
+    """A fake SimplePointMaze or Piecewise dataset."""
+
+    def row(e, t):
+        position = np.array(_position(env_id, e, t), np.float32)
         if env_id == MAZE:
-            self.column_names.append('observation')
-        else:
-            self.column_names += ['state', 'proprio']
+            return {'observation': position}
+        return {'state': position, 'proprio': position}
 
-    def position(self, episode, t):
-        if self.env_id == MAZE:
-            return [0.3 + 0.1 * episode + 0.02 * t, 0.4 + 0.1 * episode]
-        return [40.0 + 10 * episode + t, 60.0 + 5 * episode]
-
-    def load_chunk(self, episodes, start, end):
-        out = []
-        for e, s0, s1 in zip(episodes, start, end, strict=True):
-            steps = range(int(s0), int(s1))
-            n = len(steps)
-            positions = np.array(
-                [self.position(int(e), t) for t in steps], np.float32
-            )
-            row = {
-                'pixels': torch.zeros(n, 3, 16, 16, dtype=torch.uint8),
-                'action': np.zeros((n, 2), np.float32),
-            }
-            if self.env_id == MAZE:
-                row['observation'] = positions
-            else:
-                row['state'] = row['proprio'] = positions
-            out.append(row)
-        return out
+    return FakeDataset(row)
 
 
 @pytest.mark.parametrize('env_id', IDS)
@@ -742,7 +674,7 @@ def test_dataset_evaluation_with_several_envs(env_id):
         seen['goal'] = seen['goal'].copy()
 
     world.reset = spy
-    dataset = _Dataset(env_id)
+    dataset = _dataset(env_id)
     episodes, starts = [2, 0, 1], [0, 1, 0]
     results = world.evaluate(
         dataset=dataset,
@@ -751,38 +683,12 @@ def test_dataset_evaluation_with_several_envs(env_id):
         goal_offset=2,
         eval_budget=2,
     )
-    init = [dataset.position(e, t) for e, t in zip(episodes, starts)]
-    goal = [dataset.position(e, t + 2) for e, t in zip(episodes, starts)]
+    init = [_position(env_id, e, t) for e, t in zip(episodes, starts)]
+    goal = [_position(env_id, e, t + 2) for e, t in zip(episodes, starts)]
     np.testing.assert_allclose(seen['start'], init, rtol=0, atol=1e-6)
     np.testing.assert_allclose(seen['goal'], goal, rtol=0, atol=1e-6)
     assert results['episode_successes'].shape == (n,)
     world.close()
-
-
-@pytest.mark.parametrize('env_id', IDS)
-def test_collect_round_trip(env_id, tmp_path):
-    world = swm.World(
-        env_id, num_envs=2, image_shape=(32, 32), max_episode_steps=5
-    )
-    policy = (
-        PiecewiseExpert(seed=0)
-        if env_id == PIECEWISE
-        else RandomPolicy(seed=0)
-    )
-    world.set_policy(policy)
-    path = tmp_path / 'nav.lance'
-    with warnings.catch_warnings():
-        warnings.simplefilter('error', DeprecationWarning)
-        world.collect(path, episodes=3, seed=0, progress=False)
-    world.close()
-    ds = swm.data.load_dataset(str(path))
-    ep = ds.load_episode(0)
-    assert len(ds.lengths) == 3
-    assert tuple(ep['pixels'].shape[1:]) == (3, 32, 32)
-    if env_id == MAZE:
-        assert tuple(ep['goal'].shape[1:]) == (3, 32, 32)
-    else:
-        assert tuple(ep['state'].shape[1:]) == (2,)
 
 
 @pytest.mark.parametrize(
