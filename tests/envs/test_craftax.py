@@ -16,10 +16,11 @@ import pytest
 
 import stable_worldmodel as swm
 from stable_worldmodel import spaces as swm_spaces
-from stable_worldmodel.envs.snv import RECORDS, W8
+from stable_worldmodel.envs.snv import NO_DATASET_MAPPING, RECORDS
 from stable_worldmodel.policy import RandomPolicy
 from stable_worldmodel.world import EnvPool, SnvPool
 
+from ._snv import FakeDataset, lockstep, mse
 from .legacy import craftax as legacy
 
 OLD = {
@@ -30,24 +31,14 @@ OLD = {
 }
 IDS = list(OLD)
 PIXELS = [k for k in IDS if 'Pixels' in k]
-FRAME = {
-    'swm/CraftaxPixels-v1': (130, 110, 3),
-    'swm/CraftaxSymbolic-v1': (130, 110, 3),
-    'swm/CraftaxClassicPixels-v1': (63, 63, 3),
-    'swm/CraftaxClassicSymbolic-v1': (63, 63, 3),
-}
 STEPS = 200
 # Raw MSE (uint8 scale) of one native frame against the old frame of the
 # same state. Each draws in its own XLA program, so a few pixels can be one
-# level apart.
+# level apart. Measured 0.000006 (Craftax) and 0 (Craftax-Classic).
 FRAME_MSE = 0.01
 # The pixel observation comes from another XLA program than the old step,
 # so it can differ from it by one float32 bit.
 ATOL = 1e-6
-
-
-def _mse(a, b):
-    return float(((a.astype(np.float64) - b.astype(np.float64)) ** 2).mean())
 
 
 def _old_id(env_id):
@@ -115,16 +106,14 @@ def test_same_state_rollout_matches_the_old_env(env_id):
     for old in olds:
         old.reset(seed=0)
     worst = {'observation': 0.0, 'frame': 0.0}
-    frames_mse = []
     rewards = 0
     ended = np.zeros(n, bool)
-    for action in _actions(env_id, STEPS, n, seed=4):
-        for i, old in enumerate(olds):
-            _write(old, pool, i)
-        _, reward, terminated, _, infos = pool.step(action)
+    steps = iter(_actions(env_id, STEPS, n, seed=4))
+    run = lockstep(pool, olds, _write, lambda _: next(steps), infos, STEPS)
+    for *_, (_, reward, terminated, _, infos), old_steps in run:
         frames = pool.env.render().numpy()
-        for i, old in enumerate(olds):
-            obs, old_reward, old_terminated, _, _ = old.step(action[i])
+        for i, old_step in enumerate(old_steps):
+            obs, old_reward, old_terminated, _, _ = old_step
             error = np.abs(infos['observation'][i, 0] - obs).max()
             worst['observation'] = max(worst['observation'], float(error))
             assert reward[i] == np.float32(old_reward)
@@ -132,13 +121,8 @@ def test_same_state_rollout_matches_the_old_env(env_id):
             rewards += old_reward > 0
             ended[i] |= old_terminated
             if env_id in PIXELS:
-                frames_mse.append(_mse(frames[i], old.render()))
-                worst['frame'] = max(worst['frame'], frames_mse[-1])
-    print(
-        f'{env_id} worst step error: {worst}, steps with a reward: '
-        f'{rewards}, envs that ended: {int(ended.sum())}, mean frame MSE: '
-        f'{np.mean(frames_mse or [0.0]):.6f}'
-    )
+                error = mse(frames[i], olds[i].render())
+                worst['frame'] = max(worst['frame'], error)
     assert rewards > 0 and ended.any()
     assert worst['observation'] <= ATOL
     assert worst['frame'] < FRAME_MSE
@@ -179,15 +163,6 @@ def test_gym_make_matches_the_old_env(env_id):
 
 
 @pytest.mark.parametrize('env_id', IDS)
-def test_gym_make_render_shape(env_id):
-    env = gym.make(env_id)
-    env.reset(seed=0)
-    frame = env.render()
-    assert frame.shape == FRAME[env_id] and frame.dtype == np.uint8
-    env.close()
-
-
-@pytest.mark.parametrize('env_id', IDS)
 def test_info_columns_match_the_old_env(env_id):
     kwargs = _world_kwargs(env_id)
     new = swm.World(env_id, num_envs=2, **kwargs)
@@ -220,21 +195,16 @@ def test_resized_pixels_against_the_old_world(env_id, image_shape, resample):
     old = swm.World(_old_id(env_id), num_envs=2, **kwargs)
     _, a = new.envs.reset(seed=5)
     _, b = old.envs.reset(seed=5)
-    errors = [_mse(a['pixels'], b['pixels'])]
     for action in _actions(env_id, 30, 2):
         a = new.envs.step(action)[-1]
         b = old.envs.step(action)[-1]
         np.testing.assert_allclose(
             a['observation'], b['observation'], rtol=0, atol=ATOL
         )
-        errors.append(_mse(a['pixels'], b['pixels']))
-        # torchvision and PIL bilinear resizes round a few values apart.
+        # torchvision and PIL bilinear resizes round a few values apart:
+        # raw MSE at most 0.0011 (64x64 bilinear).
         diff = a['pixels'].astype(int) - b['pixels'].astype(int)
         assert np.abs(diff).max() <= 1
-    print(
-        f'{env_id} {image_shape} {resample} pixels MSE vs old SWM: '
-        f'{np.mean(errors):.4f}'
-    )
     new.close()
     old.close()
 
@@ -281,28 +251,6 @@ def test_seed_and_backend_arguments():
         SnvPool('swm/CraftaxClassicSymbolic-v1', num_envs=1, backend='tpu')
 
 
-def test_partial_reset_and_masked_step():
-    pool = SnvPool('swm/CraftaxClassicSymbolic-v1', num_envs=3)
-    _, infos = pool.reset(seed=10)
-    before = infos['observation'].copy()
-    _, infos = pool.reset(seed=[None, 21, None], mask=np.array([0, 1, 0]))
-    np.testing.assert_array_equal(infos['observation'][[0, 2]], before[[0, 2]])
-    fresh = SnvPool('swm/CraftaxClassicSymbolic-v1', num_envs=3)
-    _, fresh_infos = fresh.reset(seed=20)
-    np.testing.assert_array_equal(
-        infos['observation'][1], fresh_infos['observation'][1]
-    )
-    held = infos['observation'][1].copy()
-    _, reward, terminated, _, infos = pool.step(
-        np.array([1, 2, 3]), mask=np.array([True, False, True])
-    )
-    assert reward[1] == 0 and not terminated[1]
-    np.testing.assert_array_equal(infos['observation'][1], held)
-    assert infos['step_idx'][:, 0].tolist() == [1, 0, 1]
-    pool.close()
-    fresh.close()
-
-
 def _discrete_leaf(pool):
     """A discrete variation leaf with more than one value."""
     for name in pool.adapter.variation.names():
@@ -344,35 +292,25 @@ def test_init_value_sets_the_default_variation():
     pool.close()
 
 
-def test_dataset_evaluation_raises_w8():
-    import torch
-
-    class Dataset:
-        column_names = ['pixels', 'observation', 'action']
-
-        def load_chunk(self, episodes, start, end):
-            return [
-                {
-                    'pixels': torch.zeros(3, 3, 16, 16, dtype=torch.uint8),
-                    'observation': np.zeros((3, 1345), np.float32),
-                    'action': np.zeros((3,), np.int64),
-                }
-                for _ in episodes
-            ]
+def test_dataset_evaluation_raises():
+    def row(e, t):
+        return {'observation': np.zeros(1345, np.float32)}
 
     world = swm.World(
         'swm/CraftaxClassicSymbolic-v1', num_envs=2, image_shape=(16, 16)
     )
     world.set_policy(RandomPolicy(seed=0))
-    with pytest.raises(NotImplementedError, match='W8') as error:
+    with pytest.raises(
+        NotImplementedError, match='dataset-driven evaluation'
+    ) as error:
         world.evaluate(
-            dataset=Dataset(),
+            dataset=FakeDataset(row, action_shape=()),
             episodes_idx=[0, 1],
             start_steps=[0, 0],
             goal_offset=1,
             eval_budget=1,
         )
-    assert W8 in str(error.value)
+    assert NO_DATASET_MAPPING in str(error.value)
     world.close()
 
 

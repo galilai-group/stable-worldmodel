@@ -19,12 +19,12 @@ from stable_worldmodel.envs.quantizer import PolarQuantizer
 from stable_worldmodel.policy import PushTWeakPolicy, RandomPolicy
 from stable_worldmodel.world import EnvPool, SnvPool
 
+from ._snv import lockstep, mse
 from .legacy.pusht_discrete import PushTDiscrete
 from .test_snv_pusht_tworoom import (
     FRAME_MSE,
     TOLERANCE,
-    _Dataset,
-    _mse,
+    _dataset,
     _old_values,
     _pusht_rows,
     _pusht_sync,
@@ -62,9 +62,9 @@ def _olds(pool, infos, **kwargs):
     return olds
 
 
-def _old_step(old, action):
-    """Step the old env with the integer bins of ``action``."""
-    return old.step(np.asarray(action).astype(np.int64))
+def _bins(actions):
+    """``actions`` as integer bins, which both envs take."""
+    return lambda infos: np.asarray(actions(infos)).astype(np.int64)
 
 
 def _rollout(pool, actions, steps, seed, **kwargs):
@@ -81,15 +81,10 @@ def _rollout(pool, actions, steps, seed, **kwargs):
     worst = {'reward': 0.0}
     contacts = terminations = 0
     first = infos['n_contacts'][:, 0] > 0
-    for k in range(steps):
-        for i, old in enumerate(olds):
-            _pusht_sync(old, pool, i)
-        action = actions(infos)
-        _, _, terminated, _, infos = pool.step(action)
-        for i, old in enumerate(olds):
-            obs, old_reward, old_terminated, _, info = _old_step(
-                old, action[i]
-            )
+    run = lockstep(pool, olds, _pusht_sync, _bins(actions), infos, steps)
+    for k, _, (_, _, terminated, _, infos), old_steps in run:
+        for i, old_step in enumerate(old_steps):
+            obs, old_reward, old_terminated, _, info = old_step
             if not (k == 0 and first[i]):
                 errors = _step_errors(ID, infos, i, obs, info)
                 errors['reward'] = abs(infos['reward'][i, 0] - old_reward)
@@ -117,11 +112,7 @@ def test_record():
 
 def test_same_state_rollout_matches_the_old_env():
     pool = SnvPool(ID, num_envs=N)
-    worst, contacts, terminations = _rollout(pool, _expert(pool, 0), 200, 3)
-    print(
-        f'{ID} worst step error: {worst}, contact steps: {contacts}, '
-        f'terminations: {terminations}'
-    )
+    worst, contacts, _ = _rollout(pool, _expert(pool, 0), 200, 3)
     assert contacts > 0
     assert max(worst.values()) < TOLERANCE['swm/PushT-v1'], worst
     pool.close()
@@ -149,7 +140,6 @@ def test_pusht_settings_match_the_old_env(kwargs):
     else:
         actions = _expert(pool, 1)
     worst, contacts, _ = _rollout(pool, actions, 100, 7, **kwargs)
-    print(f'{ID} {kwargs} worst step error: {worst}, contacts: {contacts}')
     # An absolute target is the dequantized offset, near the corner, so the
     # agent does not reach the block.
     assert absolute or contacts > 0
@@ -159,22 +149,15 @@ def test_pusht_settings_match_the_old_env(kwargs):
 
 def test_frames_against_the_old_renderer():
     pool = SnvPool(ID, num_envs=N)
-    act = _expert(pool, 1)
+    act = _bins(_expert(pool, 1))
     _, infos = pool.reset(seed=5)
     olds = _olds(pool, infos)
     errors = []
-    for _ in range(12):
-        for i, old in enumerate(olds):
-            _pusht_sync(old, pool, i)
-        action = act(infos)
-        _, _, _, _, infos = pool.step(action)
+    for *_, old_steps in lockstep(pool, olds, _pusht_sync, act, infos, 12):
         new = pool.env.render().numpy()
-        for i, old in enumerate(olds):
-            _old_step(old, action[i])
-            errors.append(_mse(new[i], old.render()))
-    mse = float(np.mean(errors))
-    print(f'{ID} frame MSE at 224: {mse:.4f}')
-    assert mse < FRAME_MSE['swm/PushT-v1']
+        errors += [mse(new[i], old.render()) for i, old in enumerate(olds)]
+    # Measured 1.90.
+    assert np.mean(errors) < FRAME_MSE['swm/PushT-v1']
     pool.close()
 
 
@@ -322,7 +305,7 @@ def test_dataset_evaluation_with_several_envs():
     world.reset = spy
     episodes, starts = [2, 0, 1], [0, 1, 0]
     results = world.evaluate(
-        dataset=_Dataset('swm/PushT-v1'),
+        dataset=_dataset('swm/PushT-v1'),
         episodes_idx=episodes,
         start_steps=starts,
         goal_offset=2,

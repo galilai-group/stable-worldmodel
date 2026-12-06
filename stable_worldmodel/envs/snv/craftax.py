@@ -30,8 +30,8 @@ class CraftaxAdapter(Adapter):
     ``gym.make`` step info adds the keys of the upstream step info
     (``Achievements/<name>``, ``discount``, and ``score`` for
     Craftax-Classic) as 0-d arrays, as the SWM wrapper gave them; they are
-    not ``World`` columns, as before. ``env.unwrapped.craftax_env`` is the
-    upstream Craftax env of the id, as in the SWM wrapper.
+    not ``World`` columns. ``env.unwrapped.craftax_env`` is the upstream
+    Craftax env of the id, as in the SWM wrapper.
     """
 
     exposed = ('craftax_env',)
