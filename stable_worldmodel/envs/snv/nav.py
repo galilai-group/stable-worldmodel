@@ -17,6 +17,7 @@ from stable_worldmodel.envs.snv.core import (
     VariationMap,
     first_column,
     flat_cat,
+    refused,
     swm_box,
 )
 
@@ -61,6 +62,10 @@ class TwoRoomAdapter(Adapter):
     """
 
     dataset_callables = frozenset({'_set_state', '_set_goal_state'})
+    legacy = {
+        '_set_state': refused('_set_state'),
+        '_set_goal_state': refused('_set_goal_state'),
+    }
 
     def configure(self, kwargs) -> Config:
         kwargs = dict(kwargs)

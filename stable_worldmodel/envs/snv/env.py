@@ -9,6 +9,8 @@ from collections.abc import Sequence
 import gymnasium as gym
 import numpy as np
 
+from stable_worldmodel.envs.snv.core import _walk
+
 
 def _info_value(value):
     """An info value as the SWM envs gave it: a Python scalar for a 0-d
@@ -25,9 +27,7 @@ def _info_value(value):
 def _set_values(space, values: dict, row: int) -> None:
     """Set the value of each leaf of an SWM space to env ``row``."""
     for name, value in values.items():
-        node = space
-        for part in name.split('.'):
-            node = node[part]
+        node = _walk(space, name)
         value = np.asarray(value[row])
         value = int(value) if hasattr(node, 'n') else value.astype(node.dtype)
         node._value = value
@@ -92,14 +92,12 @@ class SnvEnv(gym.Env):
         )
 
     def render(self):
+        from stable_worldmodel.world.snv_pool import resize_frames
+
         frame = self._pool.frames([0])
         shape = self._pool.frame_shape
         if tuple(frame.shape[1:3]) != shape:
-            from torchvision.transforms.v2.functional import resize
-
-            chw = frame.permute(0, 3, 1, 2)
-            frame = resize(chw, list(shape), antialias=True)
-            frame = frame.permute(0, 2, 3, 1)
+            frame = resize_frames(frame, shape)
         return frame[0].cpu().numpy()
 
     def close(self):
