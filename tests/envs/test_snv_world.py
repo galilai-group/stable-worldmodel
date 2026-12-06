@@ -6,6 +6,7 @@ import gymnasium as gym
 import numpy as np
 import pytest
 import torch
+from torchvision.transforms.v2.functional import resize
 
 import stable_worldmodel as swm
 from stable_worldmodel.policy import (
@@ -13,26 +14,26 @@ from stable_worldmodel.policy import (
     RandomPolicy,
     TwoRoomExpert,
 )
-from stable_worldmodel.world import EnvPool, SnvPool
+from stable_worldmodel.world import SnvPool
 
-from ._snv import SNV_IDS, actions
+from ._snv import (
+    SNV_IDS,
+    actions,
+    assert_same_columns,
+    assert_same_info,
+    gym_lockstep,
+    old_id,
+    pair,
+    random_step,
+)
 from .legacy.pusht import PushT as OldPushT
 from .legacy.two_room import TwoRoomEnv as OldTwoRoom
 
-IDS = SNV_IDS
 OLD = {'swm/PushT-v1': OldPushT, 'swm/TwoRoom-v1': OldTwoRoom}
 OLD_IDS = sorted(OLD)
 
 
-def _old_id(env_id):
-    """A Gymnasium id of the SWM implementation of ``env_id``."""
-    old = env_id.replace('swm/', 'swm-test/Old')
-    if old not in gym.registry:
-        gym.register(id=old, entry_point=OLD[env_id])
-    return old
-
-
-@pytest.mark.parametrize('env_id', IDS)
+@pytest.mark.parametrize('env_id', SNV_IDS)
 def test_world_uses_one_batched_env(env_id):
     world = swm.World(env_id, num_envs=3, image_shape=(32, 32))
     assert isinstance(world.envs, SnvPool)
@@ -43,53 +44,26 @@ def test_world_uses_one_batched_env(env_id):
 
 @pytest.mark.parametrize('env_id', OLD_IDS)
 def test_info_columns_match_the_gymnasium_path(env_id):
-    new = swm.World(env_id, num_envs=2, image_shape=(32, 32))
-    old = swm.World(_old_id(env_id), num_envs=2, image_shape=(32, 32))
-    assert isinstance(old.envs, EnvPool)
-    for world in (new, old):
-        world.set_policy(RandomPolicy(seed=0))
-        world.reset(seed=0)
-        world.infos = world.envs.step(world.policy.get_action(world.infos))[-1]
-    old_keys = set(old.infos)
-    assert set(new.infos) == old_keys
-    for key in old_keys:
-        if key == 'env_name':
-            assert new.infos[key] == old.infos[key]
-            continue
-        assert np.shape(new.infos[key]) == np.shape(old.infos[key]), key
-        assert _dtype(new.infos[key]) == _dtype(old.infos[key]), key
+    new, old = pair(env_id, old_id(env_id, OLD[env_id]))
+    assert_same_columns(random_step(new), random_step(old))
     new.close()
     old.close()
-
-
-def _dtype(value):
-    if torch.is_tensor(value):
-        return np.dtype(str(value.dtype).removeprefix('torch.'))
-    return np.asarray(value).dtype
 
 
 @pytest.mark.parametrize('env_id', OLD_IDS)
 @pytest.mark.parametrize('options', [None, {'variation': ['all']}])
 def test_gym_make_info_matches_the_old_env(env_id, options):
-    infos, reset_keys = {}, {}
-    for name in (env_id, _old_id(env_id)):
-        env = gym.make(name)
-        reset_keys[name] = set(env.reset(seed=0, options=options)[1])
-        infos[name] = env.step(env.action_space.sample())[-1]
-        env.close()
-    new, old = infos[env_id], infos[_old_id(env_id)]
-    assert reset_keys[env_id] == reset_keys[_old_id(env_id)]
-    assert set(new) == set(old)
-    for key, value in old.items():
-        assert type(new[key]) is type(value) or (
-            isinstance(new[key], np.ndarray) and isinstance(value, np.ndarray)
-        ), key
-        if isinstance(value, np.ndarray):
-            assert new[key].dtype == value.dtype, key
-            assert new[key].shape == value.shape, key
+    env = gym.make(env_id)
+    old = gym.make(old_id(env_id, OLD[env_id]))
+    steps = [env.action_space.sample()]
+    run = gym_lockstep(env, old, steps, seed=0, options=options, spaces=False)
+    for _, out, old_out in run:
+        assert_same_info(out[-1], old_out[-1], values=False)
+    env.close()
+    old.close()
 
 
-@pytest.mark.parametrize('env_id', IDS)
+@pytest.mark.parametrize('env_id', SNV_IDS)
 def test_collect_round_trip(env_id, tmp_path):
     world = swm.World(
         env_id, num_envs=2, image_shape=(32, 32), max_episode_steps=5
@@ -127,8 +101,6 @@ def test_pusht_collect_round_trip(tmp_path):
 
 
 def _resized(frames, shape):
-    from torchvision.transforms.v2.functional import resize
-
     chw = frames.permute(0, 3, 1, 2)
     return resize(chw, list(shape), antialias=True).permute(0, 2, 3, 1)
 
@@ -240,7 +212,7 @@ def _copies(infos):
     }
 
 
-@pytest.mark.parametrize('env_id', IDS)
+@pytest.mark.parametrize('env_id', SNV_IDS)
 def test_partial_reset_starts_the_seeded_episode(env_id):
     options = {'variation': ['all']}
     pool = SnvPool(env_id, num_envs=3, image_shape=(16, 16))
@@ -263,7 +235,7 @@ def test_partial_reset_starts_the_seeded_episode(env_id):
     fresh.close()
 
 
-@pytest.mark.parametrize('env_id', IDS)
+@pytest.mark.parametrize('env_id', SNV_IDS)
 def test_masked_step_holds_the_other_envs(env_id):
     pool = SnvPool(env_id, num_envs=3, image_shape=(16, 16))
     pool.reset(seed=0)
@@ -296,7 +268,7 @@ def test_gym_make_returns_one_env(env_id):
     env.close()
 
 
-def test_evaluate_and_dataset_evaluation():
+def test_evaluate_seeds_each_episode():
     world = swm.World(
         'swm/TwoRoom-v1', num_envs=2, image_shape=(16, 16), max_episode_steps=8
     )
