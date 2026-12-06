@@ -113,7 +113,7 @@ def _old_id(env_id):
     return old_id(env_id, OLD[env_id])
 
 
-def _pair(env_id, num_envs=3, **kwargs):
+def _pair(env_id, /, num_envs=3, **kwargs):
     return pair(env_id, _old_id(env_id), num_envs=num_envs, **kwargs)
 
 
@@ -295,17 +295,7 @@ def test_rollouts_match_the_old_env(env_id):
     ],
 )
 def test_gymnasium_arguments_match_the_old_env(env_id, kwargs):
-    # Not ``pair``: its own ``env_id`` argument takes the ``env_id`` kwarg.
-    new, old = (
-        swm.World(
-            i,
-            num_envs=3,
-            image_shape=(32, 32),
-            max_episode_steps=None,
-            **kwargs,
-        )
-        for i in (env_id, _old_id(env_id))
-    )
+    new, old = _pair(env_id, max_episode_steps=None, **kwargs)
     actions = _actions(new.envs, 220, seed=4)
     a = _rollout(new.envs, actions, seed=7)
     b = _rollout(old.envs, actions, seed=7)
