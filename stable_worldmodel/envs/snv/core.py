@@ -23,9 +23,8 @@ import torch
 if TYPE_CHECKING:
     from stable_worldmodel.world.snv_pool import SnvPool
 
-W8 = (
-    'dataset-driven evaluation on stable-envs is not mapped for this id '
-    'yet (stable-worldmodel W8)'
+NO_DATASET_MAPPING = (
+    'dataset-driven evaluation on stable-envs is not mapped for this id yet'
 )
 """Text of the error that ``evaluate(dataset=...)`` raises for an id
 without a dataset mapping."""
@@ -86,9 +85,8 @@ class Leaf:
             reads the installed stable-envs leaf ``<path>``. A callable
             takes the state router and returns a ``(num_envs, ...)`` value.
         pinned: Whether every reset that neither draws nor sets the leaf
-            passes its default to stable-envs, as SWM envs that read the
-            leaf at every reset did. A leaf with an ``init_value`` is
-            pinned too.
+            passes its default to stable-envs. A leaf with an
+            ``init_value`` is pinned too.
     """
 
     space: Any = None
@@ -214,7 +212,7 @@ def _mix(x: np.ndarray) -> np.ndarray:
     return x ^ (x >> np.uint64(31))
 
 
-def seeded_bits(seeds, tag: int, count: int) -> np.ndarray:
+def _seeded_bits(seeds, tag: int, count: int) -> np.ndarray:
     """``(n, count)`` uint64 hash values of ``(seed, tag, k)``.
 
     The value of a row depends only on its seed, ``tag`` and ``k``, so
@@ -226,9 +224,9 @@ def seeded_bits(seeds, tag: int, count: int) -> np.ndarray:
     return _mix(key[:, None] + k[None] * _GOLDEN)
 
 
-def seeded_uniforms(seeds, tag: int, count: int) -> np.ndarray:
+def _seeded_uniforms(seeds, tag: int, count: int) -> np.ndarray:
     """``(n, count)`` uniforms in [0, 1) of ``(seed, tag, k)``."""
-    bits = seeded_bits(seeds, tag, count) >> np.uint64(11)
+    bits = _seeded_bits(seeds, tag, count) >> np.uint64(11)
     return bits.astype(np.float64) * 2.0**-53
 
 
@@ -286,6 +284,23 @@ def swm_box(low, high, init_value, shape=None, dtype=np.float32):
         dtype=dtype,
         init_value=np.asarray(init_value, dtype),
     )
+
+
+def refused(name: str, use: str = 'reset with options instead') -> Callable:
+    """:attr:`Adapter.legacy` entry of an old env method that these envs do
+    not support. A call raises ``NotImplementedError``; ``use`` says what
+    to do instead."""
+
+    def access(pool, index):
+        def call(*args, **kwargs):
+            raise NotImplementedError(
+                f'{name}: envs that run on stable-envs do not support this '
+                f'call; {use}'
+            )
+
+        return call
+
+    return access
 
 
 def _reshaper(shape: tuple[int, ...], swm_ndim: int) -> Callable:
@@ -470,9 +485,8 @@ class VariationMap:
         """Set the defaults of SWM leaves (the ``init_value`` argument).
 
         Each reset that neither draws nor sets a leaf passes its default to
-        stable-envs, as the SWM envs reset their variation space to its
-        ``init_value`` and then drew the listed leaves. The value of the
-        SWM leaf space follows its new ``init_value``.
+        stable-envs. The value of the SWM leaf space follows its new
+        ``init_value``.
 
         Raises:
             ValueError: If a name is not a leaf, or a value is out of its
@@ -653,7 +667,7 @@ class VariationMap:
         seeded = given[idx]
         u[~seeded] = self._rng.random((int((~seeded).sum()), size))
         tag = zlib.crc32(name.encode())
-        u[seeded] = seeded_uniforms(seeds[idx[seeded]], tag, size)
+        u[seeded] = _seeded_uniforms(seeds[idx[seeded]], tag, size)
         return _from_uniform(space, u)
 
     def commit(self, pending: Mapping[str, np.ndarray]) -> None:
@@ -854,8 +868,8 @@ class _Union(VariationMap):
     """The leaves of two maps; the first map's ``default`` wins."""
 
     def __init__(self, first: VariationMap, second: VariationMap):
-        default = first.default if first.default is not None else None
-        if default is None and second.default is not None:
+        default = first.default
+        if default is None:
             default = second.default
         super().__init__(default=default)
         self.parts = (first, second)
@@ -879,6 +893,8 @@ class Adapter:
         variation: The :class:`VariationMap` of the id.
         legacy: ``{name: callable(pool, index)}`` of the deprecated
             ``pool.envs[i].unwrapped`` names that are not state names.
+            :func:`refused` makes the entry of an old method that these
+            envs do not support.
         source_columns: Whether each key of ``env.source_info`` is an info
             column.
         exposed: Names of adapter methods that ``env.unwrapped`` of a
@@ -1028,7 +1044,7 @@ class Adapter:
         Raises:
             NotImplementedError: If the id has no dataset mapping.
         """
-        raise NotImplementedError(f'{self.record_id()}: {W8}')
+        raise NotImplementedError(f'{self.record_id()}: {NO_DATASET_MAPPING}')
 
     def record_id(self) -> str:
         if self.pool is not None:
@@ -1077,7 +1093,7 @@ class Record:
 
 
 __all__ = [
-    'W8',
+    'NO_DATASET_MAPPING',
     'Adapter',
     'Config',
     'Leaf',
@@ -1090,7 +1106,6 @@ __all__ = [
     'flat_cat',
     'frame_shape',
     'per_row',
-    'seeded_bits',
-    'seeded_uniforms',
+    'refused',
     'swm_box',
 ]

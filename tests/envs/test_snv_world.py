@@ -15,11 +15,13 @@ from stable_worldmodel.policy import (
 )
 from stable_worldmodel.world import EnvPool, SnvPool
 
+from ._snv import SNV_IDS, actions
 from .legacy.pusht import PushT as OldPushT
 from .legacy.two_room import TwoRoomEnv as OldTwoRoom
 
-IDS = ['swm/PushT-v1', 'swm/TwoRoom-v1']
+IDS = SNV_IDS
 OLD = {'swm/PushT-v1': OldPushT, 'swm/TwoRoom-v1': OldTwoRoom}
+OLD_IDS = sorted(OLD)
 
 
 def _old_id(env_id):
@@ -35,11 +37,11 @@ def test_world_uses_one_batched_env(env_id):
     world = swm.World(env_id, num_envs=3, image_shape=(32, 32))
     assert isinstance(world.envs, SnvPool)
     assert world.envs.num_envs == 3
-    assert world.envs.action_space.shape == (3, 2)
+    assert world.envs.action_space.shape[:1] == (3,)
     world.close()
 
 
-@pytest.mark.parametrize('env_id', IDS)
+@pytest.mark.parametrize('env_id', OLD_IDS)
 def test_info_columns_match_the_gymnasium_path(env_id):
     new = swm.World(env_id, num_envs=2, image_shape=(32, 32))
     old = swm.World(_old_id(env_id), num_envs=2, image_shape=(32, 32))
@@ -66,7 +68,7 @@ def _dtype(value):
     return np.asarray(value).dtype
 
 
-@pytest.mark.parametrize('env_id', IDS)
+@pytest.mark.parametrize('env_id', OLD_IDS)
 @pytest.mark.parametrize('options', [None, {'variation': ['all']}])
 def test_gym_make_info_matches_the_old_env(env_id, options):
     infos, reset_keys = {}, {}
@@ -87,6 +89,28 @@ def test_gym_make_info_matches_the_old_env(env_id, options):
             assert new[key].shape == value.shape, key
 
 
+@pytest.mark.parametrize('env_id', IDS)
+def test_collect_round_trip(env_id, tmp_path):
+    world = swm.World(
+        env_id, num_envs=2, image_shape=(32, 32), max_episode_steps=5
+    )
+    world.set_policy(RandomPolicy(seed=0))
+    world.collect(tmp_path / 'data.lance', episodes=3, seed=0, progress=False)
+    space = world.envs.single_observation_space
+    names = world.envs.record.observation
+    world.close()
+    ds = swm.data.load_dataset(str(tmp_path / 'data.lance'))
+    ep = ds.load_episode(0)
+    assert len(ds.lengths) == 3 and max(ds.lengths) <= 6
+    n = int(ds.lengths[0])
+    assert tuple(ep['pixels'].shape) == (n, 3, 32, 32)
+    shapes = {'observation': space.shape}
+    if isinstance(space, gym.spaces.Dict):
+        shapes = {k: space[k].shape for k in names}
+    for name in names:
+        assert tuple(ep[name].shape) == (n, *shapes[name]), name
+
+
 def test_pusht_collect_round_trip(tmp_path):
     world = swm.World(
         'swm/PushT-v1', num_envs=2, image_shape=(32, 32), max_episode_steps=5
@@ -97,10 +121,7 @@ def test_pusht_collect_round_trip(tmp_path):
     ds = swm.data.load_dataset(str(tmp_path / 'pusht.lance'))
     ep = ds.load_episode(0)
     assert ds.lengths.tolist() == [6, 6, 6]
-    assert tuple(ep['pixels'].shape) == (6, 3, 32, 32)
     assert tuple(ep['goal'].shape) == (6, 3, 32, 32)
-    assert tuple(ep['proprio'].shape) == (6, 4)
-    assert tuple(ep['state'].shape) == (6, 7)
 
 
 def _resized(frames, shape):
@@ -110,29 +131,7 @@ def _resized(frames, shape):
     return resize(chw, list(shape), antialias=True).permute(0, 2, 3, 1)
 
 
-def test_native_render_draws_frames_at_the_image_shape():
-    pool = SnvPool(
-        'swm/PushT-v1', num_envs=3, image_shape=(32, 32), _native_render=True
-    )
-    _, infos = pool.reset(seed=0)
-    assert pool.env.frame_spec.shape == (32, 32, 3)
-    assert infos['pixels'].shape == (3, 1, 32, 32, 3)
-    assert infos['goal'].shape == (3, 1, 32, 32, 3)
-    np.testing.assert_array_equal(
-        infos['pixels'][:, 0], pool.env.render(size=32).cpu().numpy()
-    )
-    _, _, _, _, infos = pool.step(np.zeros((3, 2), np.float32))
-    np.testing.assert_array_equal(
-        infos['pixels'][:, 0], pool.env.render(size=32).cpu().numpy()
-    )
-    goal = pool.env.goal_render_state(pool._state)
-    np.testing.assert_array_equal(
-        infos['goal'][:, 0], pool.env.render(goal, size=32).cpu().numpy()
-    )
-    pool.close()
-
-
-@pytest.mark.parametrize('env_id', IDS)
+@pytest.mark.parametrize('env_id', OLD_IDS)
 def test_default_draws_at_the_swm_size_and_resizes_the_batch(env_id):
     pool = SnvPool(env_id, num_envs=3, image_shape=(32, 32))
     _, infos = pool.reset(seed=0)
@@ -153,14 +152,8 @@ def test_default_draws_at_the_swm_size_and_resizes_the_batch(env_id):
     pool.close()
 
 
-@pytest.mark.parametrize('native_render', [False, True])
-def test_non_square_frames_are_resized(native_render):
-    pool = SnvPool(
-        'swm/PushT-v1',
-        num_envs=2,
-        image_shape=(48, 32),
-        _native_render=native_render,
-    )
+def test_non_square_frames_are_resized():
+    pool = SnvPool('swm/PushT-v1', num_envs=2, image_shape=(48, 32))
     _, infos = pool.reset(seed=0)
     assert infos['pixels'].shape == (2, 1, 48, 32, 3)
     assert infos['goal'].shape == (2, 1, 48, 32, 3)
@@ -216,8 +209,8 @@ def test_router_and_deprecated_path():
     assert int(env.variation_space['door']['number'].value) == int(
         s.door.number[1]
     )
-    with pytest.raises(NotImplementedError, match='set_new_target'):
-        env.set_new_target
+    with pytest.raises(NotImplementedError, match='_set_state'):
+        env._set_state(np.zeros(2))
     world.close()
 
 
@@ -237,18 +230,33 @@ def test_pusht_router_names():
     world.close()
 
 
+def _copies(infos):
+    return {
+        k: np.copy(v)
+        for k, v in infos.items()
+        if k not in ('env_name', 'id', 'render_time')
+    }
+
+
 @pytest.mark.parametrize('env_id', IDS)
 def test_partial_reset_starts_the_seeded_episode(env_id):
-    pool = SnvPool(env_id, num_envs=3)
-    _, infos = pool.reset(seed=10)
-    before = infos['state'].copy()
-    _, infos = pool.reset(seed=[None, 21, None], mask=np.array([0, 1, 0]))
-    after = infos['state'].copy()
-    np.testing.assert_array_equal(after[[0, 2]], before[[0, 2]])
+    options = {'variation': ['all']}
+    pool = SnvPool(env_id, num_envs=3, image_shape=(16, 16))
+    before = _copies(pool.reset(seed=10, options=options)[1])
+    _, infos = pool.reset(
+        seed=[None, 21, None], options=options, mask=np.array([0, 1, 0])
+    )
+    after = _copies(infos)
     assert pool.seeds.tolist() == [10, 21, 12]
-    fresh = SnvPool(env_id, num_envs=3)
-    _, infos = fresh.reset(seed=20)
-    np.testing.assert_array_equal(after[1], infos['state'][1])
+    fresh = SnvPool(env_id, num_envs=3, image_shape=(16, 16))
+    want = _copies(fresh.reset(seed=20, options=options)[1])
+    for key, value in after.items():
+        np.testing.assert_array_equal(value[[0, 2]], before[key][[0, 2]], key)
+        np.testing.assert_array_equal(value[1], want[key][1], key)
+    for action in actions(pool, 20):
+        a, b = pool.step(action)[-1], fresh.step(action)[-1]
+        for name in pool.record.observation:
+            np.testing.assert_array_equal(a[name][1], b[name][1], name)
     pool.close()
     fresh.close()
 
@@ -257,11 +265,11 @@ def test_partial_reset_starts_the_seeded_episode(env_id):
 def test_masked_step_holds_the_other_envs(env_id):
     pool = SnvPool(env_id, num_envs=3, image_shape=(16, 16))
     pool.reset(seed=0)
-    actions = np.full((3, 2), 0.5, np.float32)
-    pool.step(actions)
+    first, second = actions(pool, 2)
+    pool.step(first)
     held = {k: np.copy(v) for k, v in pool._infos.items() if k != 'env_name'}
     mask = np.array([True, False, True])
-    _, reward, terminated, truncated, infos = pool.step(actions, mask=mask)
+    _, reward, terminated, truncated, infos = pool.step(second, mask=mask)
     assert reward[1] == 0 and not terminated[1] and not truncated[1]
     for key, value in held.items():
         np.testing.assert_array_equal(infos[key][1], value[1], err_msg=key)
@@ -269,7 +277,7 @@ def test_masked_step_holds_the_other_envs(env_id):
     pool.close()
 
 
-@pytest.mark.parametrize('env_id', IDS)
+@pytest.mark.parametrize('env_id', OLD_IDS)
 def test_gym_make_returns_one_env(env_id):
     env = gym.make(env_id)
     obs, info = env.reset(seed=0)

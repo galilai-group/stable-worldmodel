@@ -31,16 +31,37 @@ from stable_worldmodel.envs.snv import RECORDS
 from stable_worldmodel.envs.snv.core import (
     Adapter,
     Record,
+    _seeded_bits,
+    _walk,
     frame_shape,
-    seeded_bits,
 )
 from stable_worldmodel.wrapper.default import _resolve_resample
 
 # PIL resample constant -> torchvision mode. PIL's NEAREST picks the pixel
 # that torchvision's 'nearest-exact' picks.
 _INTERPOLATION = {0: 'nearest-exact', 2: 'bilinear', 3: 'bicubic'}
+_BILINEAR = 2
 _ID_TAG = 0x1D
 _RNG_TAG = 0x5EED
+
+
+def resize_frames(
+    frames: torch.Tensor, shape: tuple[int, int], resample: int = _BILINEAR
+) -> torch.Tensor:
+    """``(n, H, W, 3)`` frames resized to ``shape`` with antialiasing.
+
+    Args:
+        frames: ``(n, h, w, 3)`` uint8 frames.
+        shape: ``(H, W)`` of the result.
+        resample: PIL resample constant: nearest, bilinear or bicubic.
+    """
+    from torchvision.transforms.v2 import InterpolationMode
+    from torchvision.transforms.v2.functional import resize
+
+    mode = InterpolationMode(_INTERPOLATION[resample])
+    chw = frames.permute(0, 3, 1, 2)
+    chw = resize(chw, list(shape), mode, antialias=True)
+    return chw.permute(0, 2, 3, 1)
 
 
 def _zeros(value, batch: int):
@@ -285,16 +306,6 @@ class _Vec(np.ndarray):
 class _LegacyEnv:
     """``pool.envs[i]``: reads go to ``pool.state[i]``."""
 
-    _WRITES = frozenset(
-        {
-            'reset_options_from_dataset',
-            'set_new_target',
-            'set_target_qpos',
-            '_set_state',
-            '_set_goal_state',
-        }
-    )
-
     def __init__(self, pool: SnvPool, index: int):
         self._pool = pool
         self._index = index
@@ -322,11 +333,6 @@ class _LegacyEnv:
             return adapter.legacy[name](self._pool, self._index)
         if name in adapter.exposed:
             return getattr(adapter, name)
-        if name in self._WRITES:
-            raise NotImplementedError(
-                f'{name}: envs that run on stable-envs do not support '
-                'this call; reset with options instead'
-            )
         if name.startswith('_'):
             raise AttributeError(name)
         return getattr(self._pool.state[self._index], name)
@@ -475,8 +481,8 @@ class SnvPool:
             each frame as a PIL image, as in ``MegaWrapper``, with a
             warning.
         goal_transform: Callable applied to ``goal``, as ``image_transform``.
-        device: Device of the stable-envs environment. ``'cpu'`` (default)
-            as the SWM envs; ``'cuda'`` is an opt-in.
+        device: Device of the stable-envs environment, ``'cpu'`` by
+            default; ``'cuda'`` is an opt-in.
         **kwargs: SWM constructor arguments of the id.
 
     Raises:
@@ -494,7 +500,6 @@ class SnvPool:
         image_transform: Callable | None = None,
         goal_transform: Callable | None = None,
         device: str = 'cpu',
-        _native_render: bool = False,
         **kwargs: Any,
     ):
         import stable_envs as snv
@@ -514,13 +519,6 @@ class SnvPool:
             image_shape = tuple(int(n) for n in image_shape)
         native = getattr(snv, self.cls).native_size
         height, width = frame_shape(self.record.render_size)
-        if (
-            _native_render
-            and image_shape is not None
-            and image_shape[0] == image_shape[1]
-            and native in (None, image_shape[0])
-        ):
-            height = width = image_shape[0]
         make = dict(config.kwargs)
         make.setdefault('device', device)
         if height == width and native in (None, height):
@@ -529,11 +527,11 @@ class SnvPool:
         self.device = self.env.device
         self.image_shape = image_shape
         self.max_episode_steps = max_episode_steps
-        self._resample = _resolve_resample(image_resample)
+        resample = _resolve_resample(image_resample)
+        self._resample = _BILINEAR if resample is None else resample
         drawn = tuple(self.env.frame_spec.shape[:2])
         if image_shape is not None and image_shape != drawn:
-            resample = 2 if self._resample is None else self._resample
-            if resample not in _INTERPOLATION:
+            if self._resample not in _INTERPOLATION:
                 raise ValueError(
                     f'{env_name}: image_resample must be nearest, bilinear '
                     'or bicubic when frames are resized; lanczos, box and '
@@ -549,10 +547,11 @@ class SnvPool:
             getattr(self.env, 'to_render_state', None)
         )
         self._leaf_layout = {
-            p: (o, w, tuple(self._leaf_space(p).shape))
+            p: (o, w, tuple(_walk(self.env.variation_space, p).shape))
             for p, o, w in self.env.variation_space.flat_layout()
         }
         self._last_columns: dict[str, Any] = {}
+        self._frame_cache: dict[tuple, tuple[torch.Tensor, float]] = {}
         self._warned_callables = False
         self._state = None
         self._source = None
@@ -626,12 +625,6 @@ class SnvPool:
                 leaf=self.installed_leaf,
             )
         return self._router
-
-    def _leaf_space(self, path: str):
-        node = self.env.variation_space
-        for part in path.split('.'):
-            node = node[part]
-        return node
 
     def installed_leaf(self, path: str) -> torch.Tensor:
         """``(num_envs, ...)`` values of the installed stable-envs variation
@@ -906,7 +899,7 @@ class SnvPool:
         seeded = given[idx]
         free = int((~seeded).sum())
         out[~seeded] = self._rng.integers(0, np.iinfo(np.int64).max, free)
-        bits = seeded_bits(seeds[idx[seeded]], _ID_TAG, 1)[:, 0]
+        bits = _seeded_bits(seeds[idx[seeded]], _ID_TAG, 1)[:, 0]
         out[seeded] = (bits >> np.uint64(1)).astype(np.int64)
         return out
 
@@ -924,7 +917,7 @@ class SnvPool:
         self._state = state
         self._router = None
         self._source = None
-        self.__dict__.pop('_frame_cache', None)
+        self._frame_cache.clear()
 
     def _read_variation(self, rows) -> dict[str, Any]:
         """Read the variation of ``rows``: it holds for the episode.
@@ -1015,7 +1008,7 @@ class SnvPool:
     def _drawn(self, idx, goal: bool = False) -> tuple[torch.Tensor, float]:
         """``(frames, seconds)`` of the rows ``idx`` at this State."""
         key = (goal, tuple(int(i) for i in idx))
-        cache = self.__dict__.setdefault('_frame_cache', {})
+        cache = self._frame_cache
         if key not in cache:
             start = time.perf_counter()
             frames = self._render(idx, goal=goal)
@@ -1044,21 +1037,15 @@ class SnvPool:
         return self._transform(key, transform, frames)
 
     def _resize(self, frames: torch.Tensor) -> torch.Tensor:
-        from torchvision.transforms.v2 import InterpolationMode
-        from torchvision.transforms.v2.functional import resize
-
-        resample = 2 if self._resample is None else self._resample
-        mode = InterpolationMode(_INTERPOLATION[resample])
-        chw = frames.permute(0, 3, 1, 2)
-        chw = resize(chw, list(self.image_shape), mode, antialias=True)
-        return chw.permute(0, 2, 3, 1)
+        return resize_frames(frames, self.image_shape, self._resample)
 
     def _transform(self, key, transform, frames: torch.Tensor):
         if self._batched[key]:
             batch = frames.permute(0, 3, 1, 2).contiguous()
             try:
                 out = transform(batch)
-            except Exception:
+            except (TypeError, AttributeError):
+                # A transform of PIL images fails on a tensor batch.
                 out = None
             if torch.is_tensor(out) and out.shape[:1] == batch.shape[:1]:
                 return out.cpu()
@@ -1185,4 +1172,4 @@ class SnvPool:
         return infos
 
 
-__all__ = ['SnvPool', 'StateRouter', 'stack_options']
+__all__ = ['SnvPool', 'StateRouter', 'resize_frames', 'stack_options']

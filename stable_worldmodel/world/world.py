@@ -50,7 +50,7 @@ from stable_worldmodel.policy import Policy
 
 from .env_pool import EnvPool
 from .snv_pool import SnvPool
-from ..envs.snv import RECORDS, W8, Adapter
+from ..envs.snv import NO_DATASET_MAPPING, RECORDS, Adapter
 from ..plot import save_panel_videos, save_video
 from ..wrapper import MegaWrapper
 
@@ -558,9 +558,12 @@ class World:
         n = len(episodes_idx)
         assert n == self.num_envs
         if isinstance(self.envs, SnvPool):
+            # Fail before the dataset loads.
             adapter = type(self.envs.adapter)
             if adapter.dataset_options is Adapter.dataset_options:
-                raise NotImplementedError(f'{self.envs.spec.id}: {W8}')
+                raise NotImplementedError(
+                    f'{self.envs.spec.id}: {NO_DATASET_MAPPING}'
+                )
 
         init_rows, goal_rows, dataset_videos = _extract_init_goal(
             dataset,
