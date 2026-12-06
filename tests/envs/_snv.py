@@ -43,7 +43,7 @@ def actions(pool, n: int, seed: int = 0) -> list[np.ndarray]:
     return [space.sample() for _ in range(n)]
 
 
-def old_id(env_id: str, entry_point, **kwargs) -> str:
+def old_id(env_id: str, entry_point, /, **kwargs) -> str:
     """Register ``entry_point`` as ``swm-test/Old<name>`` once; return the id."""
     old = env_id.replace('swm/', 'swm-test/Old')
     if old not in gym.registry:
@@ -51,7 +51,7 @@ def old_id(env_id: str, entry_point, **kwargs) -> str:
     return old
 
 
-def pair(env_id: str, old_env_id: str, num_envs=2, **kwargs):
+def pair(env_id: str, old_env_id: str, /, num_envs=2, **kwargs):
     """A World of ``env_id`` on SnvPool and one of ``old_env_id`` on EnvPool."""
     kwargs.setdefault('image_shape', (32, 32))
     new = swm.World(env_id, num_envs=num_envs, **kwargs)
@@ -168,7 +168,8 @@ def rollout(pool, actions, keys, **reset) -> list[dict]:
 
 def old_rollout(envs, actions, columns, seed, options=None) -> list[dict]:
     """:func:`rollout` of one Gymnasium env per row; row ``i`` resets with
-    seed ``seed + i``. ``columns(obs, info)`` gives the columns of a row."""
+    seed ``seed + i``. ``columns(obs, info)`` gives the columns of a row.
+    Rewards are float32, as ``SnvPool.step`` gives them."""
 
     def stack(rows):
         return {k: np.stack([r[k] for r in rows])[:, None] for k in rows[0]}
@@ -182,7 +183,7 @@ def old_rollout(envs, actions, columns, seed, options=None) -> list[dict]:
         out.append(
             {
                 **stack([columns(s[0], s[4]) for s in steps]),
-                'reward': np.array([s[1] for s in steps]),
+                'reward': np.array([s[1] for s in steps], np.float32),
                 'terminated': np.array([s[2] for s in steps]),
                 'truncated': np.array([s[3] for s in steps]),
             }
@@ -207,7 +208,7 @@ def assert_same_variation_space(new, old, value='init_value', **tolerance):
     for name in old.names():
         a = swm.utils.get_in(new, name.split('.'))
         b = swm.utils.get_in(old, name.split('.'))
-        assert type(a).__name__ == type(b).__name__, name
+        assert isinstance(b, type(a)), name
         if hasattr(b, 'n'):
             assert a.n == b.n, name
         else:
