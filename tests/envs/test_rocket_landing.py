@@ -33,6 +33,7 @@ from ._snv import (  # noqa: E402
     assert_same_columns,
     assert_same_info,
     assert_same_rollout,
+    assert_same_variation_space,
     gym_lockstep,
     mse,
     old_id,
@@ -60,15 +61,13 @@ def _rollout(pool, acts, **reset):
 
 
 def _old_rollout(acts, seed, options=None, **kwargs):
-    """:func:`old_rollout` of two old envs, with float32 rewards."""
+    """:func:`old_rollout` of two old envs."""
     envs = [legacy.RocketLandingEnv(**kwargs) for _ in range(2)]
     out = old_rollout(
         envs, acts, lambda obs, info: {'observation': obs}, seed, options
     )
     for env in envs:
         env.close()
-    for step in out[1:]:
-        step['reward'] = step['reward'].astype(np.float32)
     return out
 
 
@@ -236,20 +235,7 @@ def test_sampled_variation(names):
 def test_variation_space_keeps_the_swm_leaves():
     pool = SnvPool(ENV_ID, num_envs=1)
     old = legacy.RocketLandingEnv()
-    new_space, old_space = pool.variation_space, old.variation_space
-    assert isinstance(new_space, swm.spaces.Dict)
-    assert sorted(new_space.names()) == sorted(old_space.names())
-    for name in old_space.names():
-        a = swm.utils.get_in(new_space, name.split('.'))
-        b = swm.utils.get_in(old_space, name.split('.'))
-        # The old colour leaves are RGBBox, a Box subclass.
-        assert isinstance(b, type(a)), name
-        assert a.dtype == b.dtype and a.shape == b.shape, name
-        np.testing.assert_array_equal(a.low, b.low, err_msg=name)
-        np.testing.assert_array_equal(a.high, b.high, err_msg=name)
-        np.testing.assert_array_equal(
-            a.init_value, np.asarray(b.init_value, b.dtype), name
-        )
+    assert_same_variation_space(pool.variation_space, old.variation_space)
     pool.close()
     old.close()
 

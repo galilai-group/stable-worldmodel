@@ -10,7 +10,6 @@ Gymnasium-Robotics).
 """
 
 import warnings
-from functools import partial
 
 import gymnasium as gym
 import numpy as np
@@ -76,8 +75,7 @@ def _old_kwargs(env_id):
 
 
 def _old_id(env_id):
-    wrapper = partial(legacy.FetchWrapper, **_old_kwargs(env_id))
-    return old_id(env_id, wrapper)
+    return old_id(env_id, legacy.FetchWrapper, **_old_kwargs(env_id))
 
 
 def _keys(env_id):
@@ -87,7 +85,7 @@ def _keys(env_id):
 
 
 def _old_rollout(env_id, num_envs, acts, keys, seed):
-    """:func:`old_rollout` of ``num_envs`` old envs, with float32 rewards."""
+    """:func:`old_rollout` of ``num_envs`` old envs."""
     envs = [
         legacy.FetchWrapper(**_old_kwargs(env_id)) for _ in range(num_envs)
     ]
@@ -101,8 +99,6 @@ def _old_rollout(env_id, num_envs, acts, keys, seed):
     out = old_rollout(envs, acts, columns, seed)
     for env in envs:
         env.close()
-    for step in out[1:]:
-        step['reward'] = step['reward'].astype(np.float32)
     return out
 
 
