@@ -1,20 +1,15 @@
-"""Deprecated: make the Craftax envs with ``gym.make('swm/Craftax...')``.
-
-The ``swm/Craftax*`` ids run on stable-envs. These classes make the same
-env as ``gym.make`` for one release and take the arguments of the old
-classes.
-"""
+"""Deprecated: make the ``swm/Craftax*`` ids with ``gym.make``."""
 
 import warnings
 
-from stable_worldmodel.envs.snv.env import (
+from stable_worldmodel.envs.snv import (
     SnvEnv,
     deprecated_env,
     deprecated_module,
 )
 
 deprecated_module(
-    'stable_worldmodel.envs.craftax.craftax',
+    __name__,
     "make the env with gym.make('swm/CraftaxPixels-v1') and the other "
     'swm/Craftax ids',
 )
@@ -28,15 +23,8 @@ _IDS = {
 
 
 class CraftaxWrapper(SnvEnv):
-    """Deprecated: the ``gym.make`` env of the upstream Craftax id
-    ``env_name``, with the arguments of the old ``CraftaxWrapper``.
-
-    ``obs_shape`` is not used: each id has its observation shape.
-
-    Raises:
-        NotImplementedError: If ``env_name`` is not one of the four
-            upstream Craftax ids.
-    """
+    """Deprecated: the ``gym.make`` env of the upstream id ``env_name``;
+    ``obs_shape`` is not used."""
 
     def __init__(
         self,

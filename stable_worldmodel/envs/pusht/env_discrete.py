@@ -1,15 +1,9 @@
-"""Deprecated: make PushT-Discrete with ``gym.make('swm/PushT-Discrete-v1')``.
+"""Deprecated: make ``swm/PushT-Discrete-v1`` with ``gym.make``."""
 
-``swm/PushT-Discrete-v1`` runs on stable-envs. ``PushTDiscrete`` makes the
-same env as ``gym.make`` for one release and takes the arguments of the old
-class.
-"""
-
-from stable_worldmodel.envs.snv.env import deprecated_env, deprecated_module
+from stable_worldmodel.envs.snv import deprecated_env, deprecated_module
 
 deprecated_module(
-    'stable_worldmodel.envs.pusht.env_discrete',
-    "make the env with gym.make('swm/PushT-Discrete-v1')",
+    __name__, "make the env with gym.make('swm/PushT-Discrete-v1')"
 )
 
 PushTDiscrete = deprecated_env(

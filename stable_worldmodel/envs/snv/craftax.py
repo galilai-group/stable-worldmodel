@@ -11,27 +11,23 @@ import numpy as np
 from stable_worldmodel.envs.snv.core import Adapter, Config, Record
 
 _DEVICES = {'cpu': 'cpu', 'gpu': 'cuda', 'cuda': 'cuda'}
-# Keys of the stable-envs source info that the SWM wrapper's info did not
-# have.
+# Source-info keys that are not gym.make info keys.
 _NOT_INFO = frozenset({'observation', 'achievements'})
 
 
 class CraftaxAdapter(Adapter):
     """SWM Craftax settings on stable-envs.
 
-    ``seed`` passes as it is: env ``i`` starts the episodes of the SWM
-    wrapper made with ``seed + i``. ``backend``, the JAX backend of the SWM
-    wrapper, sets the stable-envs device: ``'cpu'``, or ``'gpu'`` for CUDA.
-    The variation leaves are the upstream ``EnvParams`` fields
-    (``physics.*``) of stable-envs.
+    Env ``i`` starts the episodes of seed ``seed + i``. ``backend`` sets
+    the stable-envs device: ``'cpu'``, or ``'gpu'`` for CUDA. The variation
+    leaves are the upstream ``EnvParams`` fields (``physics.*``).
 
     The ``observation`` column comes from the step output where stable-envs
     gives it (the symbolic ids), and from the source info otherwise. The
     ``gym.make`` step info adds the keys of the upstream step info
     (``Achievements/<name>``, ``discount``, and ``score`` for
-    Craftax-Classic) as 0-d arrays, as the SWM wrapper gave them; they are
-    not ``World`` columns. ``env.unwrapped.craftax_env`` is the upstream
-    Craftax env of the id, as in the SWM wrapper.
+    Craftax-Classic) as 0-d arrays; they are not ``World`` columns.
+    ``env.unwrapped.craftax_env`` is the upstream Craftax env of the id.
     """
 
     exposed = ('craftax_env',)

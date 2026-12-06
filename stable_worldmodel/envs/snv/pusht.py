@@ -135,12 +135,10 @@ def _default_quantizer(quantizer) -> bool:
 class PushTDiscreteAdapter(PushTAdapter):
     """SWM PushT-Discrete settings on stable-envs.
 
-    The settings of :class:`PushTAdapter` apply. The actions are the polar
-    bins of ``PolarQuantizer(16, 16, max_action_distance=1.0)``, which
-    stable-envs has fixed; the state name ``quantizer`` gives it.
-
-    Raises:
-        NotImplementedError: If ``quantizer`` is another quantizer.
+    The settings of :class:`PushTAdapter` apply. The actions are the fixed
+    polar bins of ``PolarQuantizer(16, 16, max_action_distance=1.0)``,
+    which the state name ``quantizer`` gives. Another ``quantizer`` raises
+    ``NotImplementedError``.
     """
 
     def configure(self, kwargs) -> Config:
