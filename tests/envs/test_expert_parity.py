@@ -1,15 +1,21 @@
 """The experts that read ``policy.state`` give the actions of the old
-experts, which read ``env.envs[i].unwrapped``."""
+experts, which read ``env.envs[i].unwrapped`` or the info dict."""
 
 import warnings
+from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
+import pytest
+import torch
 
 import stable_worldmodel as swm
 from stable_worldmodel.policy import PushTWeakPolicy, TwoRoomExpert
 
 from .legacy.pusht_expert import WeakPolicy as LegacyWeakPolicy
 from .legacy.two_room_expert import ExpertPolicy as LegacyTwoRoomExpert
+
+DATA = Path(__file__).parent / 'data'
 
 
 def _compare(env_id, new, old, steps, atol, **reset):
@@ -57,23 +63,15 @@ def test_two_room_expert_gives_the_old_actions():
 
 
 def test_rocket_landing_expert_gives_the_old_actions():
-    import pytest
-
+    """The old expert's actions on a recorded rollout of 3 envs."""
     pytest.importorskip('cvxpy')
-    pytest.importorskip('PyFlyt')
     from stable_worldmodel.policy import RocketLandingExpert
 
-    from .legacy.rocket_expert import ExpertPolicy as LegacyRocketExpert
-
-    world = swm.World('swm/PFRocketLanding-v0', num_envs=3, image_shape=(8, 8))
-    new, old = RocketLandingExpert(), LegacyRocketExpert()
-    new.set_env(world.envs)
-    old.set_env(world.envs)
-    _, infos = world.envs.reset(seed=0)
-    for _ in range(15):
-        action = new.get_action(infos)
-        expected = old.get_action(infos)
-        assert action.shape == (3, 7)
-        np.testing.assert_array_equal(action, expected)
-        _, _, _, _, infos = world.envs.step(action)
-    world.close()
+    data = np.load(DATA / 'rocket_expert_actions.npz')
+    expert = RocketLandingExpert()
+    env = SimpleNamespace(num_envs=data['observation'].shape[1])
+    expert.set_env(env)
+    for obs, expected in zip(data['observation'], data['action']):
+        env.state = SimpleNamespace(observation=torch.as_tensor(obs))
+        action = expert.get_action({})
+        np.testing.assert_allclose(action, expected, rtol=0, atol=1e-6)
