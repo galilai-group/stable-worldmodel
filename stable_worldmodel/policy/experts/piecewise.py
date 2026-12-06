@@ -1,9 +1,9 @@
 import numpy as np
 
-from stable_worldmodel.policy import BasePolicy
+from stable_worldmodel.policy.experts.base import SeededPolicy
 
 
-class PiecewiseExpert(BasePolicy):
+class PiecewiseExpert(SeededPolicy):
     """Expert policy for Piecewise.
 
     It solves the motion equation ``next = pos + action * speed +
@@ -31,15 +31,6 @@ class PiecewiseExpert(BasePolicy):
         self._last_action = None
         self.set_seed(seed)
 
-    def set_seed(self, seed: int | None) -> None:
-        """Set the random seed for action noise and repeats.
-
-        Args:
-            seed: The seed value.
-        """
-        self.seed = seed
-        self.rng = np.random.default_rng(seed)
-
     def get_action(self, info_dict, **kwargs):
         s = self.state
         agent = s.agent.position.cpu().numpy().astype(np.float32)
@@ -61,10 +52,7 @@ class PiecewiseExpert(BasePolicy):
         bias = biases[np.arange(len(agent)), zone]
         actions = (goal - agent - bias) / speed
 
-        if self.action_noise > 0:
-            actions = actions + self.rng.normal(
-                0.0, self.action_noise, size=actions.shape
-            ).astype(np.float32)
+        actions = self._noisy(actions, self.action_noise)
         if self._last_action is not None and self.action_repeat_prob > 0.0:
             repeat = (
                 self.rng.uniform(0.0, 1.0, size=(len(actions),))
