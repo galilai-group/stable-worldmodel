@@ -28,7 +28,6 @@ from ._snv import (
     assert_deprecated_module,
     assert_same,
     assert_same_columns,
-    assert_same_info,
     assert_same_rollout,
     assert_same_variation_space,
     gym_lockstep,
@@ -230,7 +229,10 @@ def test_gym_make_matches_the_old_env(env_id):
             assert env.render().shape == (224, 224, 3)
         for a, b in zip(new_out[:-1], old_out[:-1], strict=True):
             np.testing.assert_array_equal(a, b, err_msg=str(t))
-        assert_same_info(new_out[-1], old_out[-1])
+        new_info, old_info = new_out[-1], old_out[-1]
+        assert set(new_info) == set(old_info)
+        for key, value in old_info.items():
+            assert_same(new_info[key], value, err_msg=f'{key} {t}')
     env.close()
     old.close()
 
