@@ -1,6 +1,6 @@
 import numpy as np
 
-from stable_worldmodel.policy import BasePolicy
+from stable_worldmodel.policy.experts.base import SeededPolicy
 
 
 IDS = ('swm/OGBCube-v0', 'swm/OGBScene-v0')
@@ -23,7 +23,7 @@ class _OracleEnv:
         return normalize_action(action)
 
 
-class OGBenchExpert(BasePolicy):
+class OGBenchExpert(SeededPolicy):
     """OGBench's data-collection oracles for ``swm/OGBCube-v0`` and
     ``swm/OGBScene-v0``.
 
@@ -45,7 +45,7 @@ class OGBenchExpert(BasePolicy):
         seed: Seed of the noise sampler.
         **kwargs: Arbitrary keyword arguments passed to ``BasePolicy``.
 
-    Note: see the OGBench parameters per env and policy type in
+    The OGBench defaults per env and policy type are in
     https://github.com/seohongpark/ogbench/blob/master/data_gen_scripts/commands.sh
     """
 
@@ -71,15 +71,6 @@ class OGBenchExpert(BasePolicy):
         self.noise_smoothing = noise_smoothing
         self.min_norm = min_norm
         self.set_seed(seed)
-
-    def set_seed(self, seed: int | None) -> None:
-        """Set the random seed for action sampling.
-
-        Args:
-            seed: The seed value.
-        """
-        self.seed = seed
-        self.rng = np.random.default_rng(seed)
 
     def set_env(self, env):
         from stable_worldmodel.envs.snv.ogbench import ARM_BOUNDS
