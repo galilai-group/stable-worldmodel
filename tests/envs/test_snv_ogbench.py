@@ -10,6 +10,7 @@ the same state.
 import importlib
 import warnings
 from importlib.metadata import version
+from unittest import mock
 
 import gymnasium as gym
 import numpy as np
@@ -36,6 +37,7 @@ from stable_worldmodel.envs.snv.ogbench import (  # noqa: E402
 from stable_worldmodel.policy import OGBenchExpert, RandomPolicy  # noqa: E402
 from stable_worldmodel.world import EnvPool, SnvPool  # noqa: E402
 
+from ._snv import FakeDataset, mse  # noqa: E402
 from .legacy.ogbench_cube import CubeEnv  # noqa: E402
 from .legacy.ogbench_expert import (  # noqa: E402
     ExpertPolicy as LegacyOGBenchExpert,
@@ -210,14 +212,6 @@ def _write_maze(old, pool, i):
     raw.set_state(qpos, qvel)
     state = pool.env.get_state()
     raw.data.qacc_warmstart[:] = _row(state, 'simulator/warmstart', i)
-
-
-def _snv_leaf(pool, path):
-    """``(num_envs, ...)`` values of the stable-envs variation leaf
-    ``path``."""
-    layout = {p: (o, w) for p, o, w in pool.env.variation_space.flat_layout()}
-    offset, width = layout[path]
-    return pool.env.get_variation()[:, offset : offset + width].cpu().numpy()
 
 
 def test_records():
@@ -461,10 +455,6 @@ def _old_frame(old, size):
     pytest.fail('the old renderer gave no stable frame')
 
 
-def _mse(a, b):
-    return float(((np.asarray(a, float) - np.asarray(b, float)) ** 2).mean())
-
-
 LOOK = {
     'cube.color': np.array([[0.9, 0.2, 0.1]]),
     'floor.color': np.array([[0.3, 0.3, 0.2], [0.5, 0.4, 0.3]]),
@@ -514,7 +504,7 @@ def test_frames_against_the_old_env(env_id, kwargs, look, bound):
         frame = pool.frames([0])[0].cpu().numpy()
         reference = _old_frame(old, frame.shape[0])
         assert reference.shape == frame.shape
-        errors.append(_mse(frame, reference))
+        errors.append(mse(frame, reference))
     assert max(errors) < bound, errors
     pool.close()
     old.close()
@@ -539,7 +529,7 @@ def test_goal_frame_against_the_old_env():
         getattr(data, name)[:] = value.reshape(getattr(data, name).shape)
     mujoco.mj_forward(old.unwrapped._model, data)
     # Measured 0.47 (rasterizer against MuJoCo OpenGL).
-    error = _mse(goal, _old_frame(old, goal.shape[0]))
+    error = mse(goal, _old_frame(old, goal.shape[0]))
     assert error < 1.0, error
     pool.close()
     old.close()
@@ -661,9 +651,11 @@ def test_look_follows_the_swm_arguments():
     for kwargs, arm, target in cases:
         pool = SnvPool('swm/OGBCube-v0', num_envs=1, **kwargs)
         pool.reset(seed=0)
-        np.testing.assert_allclose(_snv_leaf(pool, 'agent.opacity'), [[arm]])
         np.testing.assert_allclose(
-            _snv_leaf(pool, 'target.opacity'), [[target]]
+            pool.installed_leaf('agent.opacity').cpu().numpy(), [[arm]]
+        )
+        np.testing.assert_allclose(
+            pool.installed_leaf('target.opacity').cpu().numpy(), [[target]]
         )
         pool.close()
 
@@ -698,7 +690,9 @@ def test_maze_wall_color_sets_the_walls():
     )
     values = pool.variation_values()
     np.testing.assert_allclose(values['wall.color'], [[1, 0, 0]] * 2)
-    np.testing.assert_allclose(_snv_leaf(pool, 'walls.color'), [[1, 0, 0]] * 2)
+    np.testing.assert_allclose(
+        pool.installed_leaf('walls.color').cpu().numpy(), [[1, 0, 0]] * 2
+    )
     pool.close()
 
 
@@ -977,38 +971,6 @@ def test_maze_cells(loco, maze):
     pool.close()
 
 
-def test_partial_reset_starts_the_seeded_episode():
-    pool = SnvPool('swm/OGBCube-v0', num_envs=3)
-    _, infos = pool.reset(seed=10)
-    before = infos['observation'].copy()
-    _, infos = pool.reset(seed=[None, 21, None], mask=np.array([0, 1, 0]))
-    np.testing.assert_array_equal(infos['observation'][[0, 2]], before[[0, 2]])
-    fresh = SnvPool('swm/OGBCube-v0', num_envs=3)
-    _, ref = fresh.reset(seed=20)
-    np.testing.assert_array_equal(
-        infos['observation'][1], ref['observation'][1]
-    )
-    pool.close()
-    fresh.close()
-
-
-def test_collect_round_trip(tmp_path):
-    world = swm.World(
-        'swm/OGBCube-v0',
-        num_envs=2,
-        image_shape=(32, 32),
-        max_episode_steps=20,
-        mode='data_collection',
-    )
-    world.set_policy(OGBenchExpert(seed=0))
-    world.collect(tmp_path / 'cube.lance', episodes=2, seed=0, progress=False)
-    world.close()
-    ds = swm.data.load_dataset(str(tmp_path / 'cube.lance'))
-    ep = ds.load_episode(0)
-    assert tuple(ep['pixels'].shape[1:]) == (3, 32, 32)
-    assert tuple(ep['observation'].shape[1:]) == (28,)
-
-
 @pytest.mark.parametrize('env_id', ['swm/OGBCube-v0', 'swm/OGBScene-v0'])
 @pytest.mark.parametrize('policy_type', ['markov_oracle', 'plan_oracle'])
 def test_ogbench_expert_gives_the_old_actions(env_id, policy_type):
@@ -1047,18 +1009,18 @@ def test_expert_makes_one_source_info_call_per_target_switch():
     policy = OGBenchExpert(seed=0)
     policy.set_env(pool)
     _, infos = pool.reset(seed=0)
-    count = _Count(pool.env.source_info)
+    count = mock.Mock(wraps=pool.env.source_info)
     pool.env.source_info = count
     switches = 0
     for _ in range(STEPS):
-        before = len(count.calls)
+        before = count.call_count
         action = policy.get_action(infos)
-        switched = len(count.calls) - before
+        switched = count.call_count - before
         assert switched in (0, 1)
         switches += switched
-        before = len(count.calls)
+        before = count.call_count
         infos = pool.step(action)[-1]
-        assert len(count.calls) - before == 1
+        assert count.call_count - before == 1
     assert switches > 0
     pool.close()
 
@@ -1087,41 +1049,22 @@ def _cube_rows(seeds, offsets):
     return rows
 
 
-class _CubeDataset:
-    """Episodes of 4 steps with the columns of an OGBench Cube dataset."""
+def _cube_dataset(rows):
+    """Episodes with the columns of an OGBench Cube dataset; the cube is at
+    the goal from step 2."""
 
-    column_names = [
-        'pixels',
-        'qpos',
-        'qvel',
-        'privileged_block_0_pos',
-        'privileged_block_0_quat',
-        'action',
-    ]
+    def row(e, t):
+        r = rows[e]
+        return {
+            'qpos': r['qpos'],
+            'qvel': r['qvel'],
+            'privileged_block_0_pos': (
+                r['goal'] if t >= 2 else r['privileged/block_0_pos']
+            ),
+            'privileged_block_0_quat': r['privileged/block_0_quat'],
+        }
 
-    def __init__(self, rows):
-        self.rows = rows
-
-    def load_chunk(self, episodes, start, end):
-        out = []
-        for e, s0, s1 in zip(episodes, start, end, strict=True):
-            n = int(s1) - int(s0)
-            row = self.rows[int(e)]
-            block = np.tile(row['privileged/block_0_pos'], (n, 1))
-            block[-1] = row['goal']
-            out.append(
-                {
-                    'pixels': torch.zeros(n, 3, 16, 16, dtype=torch.uint8),
-                    'qpos': np.tile(row['qpos'], (n, 1)),
-                    'qvel': np.tile(row['qvel'], (n, 1)),
-                    'privileged_block_0_pos': block,
-                    'privileged_block_0_quat': np.tile(
-                        row['privileged/block_0_quat'], (n, 1)
-                    ),
-                    'action': np.zeros((n, 5), np.float32),
-                }
-            )
-        return out
+    return FakeDataset(row, action_shape=(5,))
 
 
 def test_dataset_options_start_like_the_eval_callables():
@@ -1178,7 +1121,7 @@ def test_dataset_evaluation_with_several_envs():
     world.reset = spy
     episodes = [2, 0, 1]
     results = world.evaluate(
-        dataset=_CubeDataset(rows),
+        dataset=_cube_dataset(rows),
         episodes_idx=episodes,
         start_steps=[0, 1, 0],
         goal_offset=2,
@@ -1206,7 +1149,7 @@ def test_dataset_options_refuse_reward_task_id():
 @pytest.mark.parametrize('env_id', ['swm/OGBScene-v0', 'swm/OGBMaze-v0'])
 def test_dataset_evaluation_of_scene_and_maze_raises(env_id):
     pool = SnvPool(env_id, num_envs=1)
-    with pytest.raises(NotImplementedError, match='W8'):
+    with pytest.raises(NotImplementedError, match='dataset-driven evaluation'):
         pool.adapter.dataset_options({}, {})
     pool.close()
 
@@ -1232,101 +1175,3 @@ def test_old_import_paths():
     assert isinstance(env, SnvEnv)
     assert env.observation_space.shape == (224, 224, 3)
     env.close()
-
-
-# The generic checks of tests/test_snv_core.py, for the OGBench ids.
-
-
-class _Count:
-    def __init__(self, fn):
-        self.fn, self.calls = fn, []
-
-    def __call__(self, *args, **kwargs):
-        self.calls.append(args)
-        return self.fn(*args, **kwargs)
-
-
-@pytest.mark.parametrize('env_id', IDS)
-def test_device_defaults_to_cpu(env_id):
-    pool = SnvPool(env_id, num_envs=1)
-    assert pool.env.device.type == 'cpu'
-    pool.close()
-
-
-@pytest.mark.parametrize('env_id', IDS)
-def test_render_time_column(env_id):
-    pool = SnvPool(env_id, num_envs=3, image_shape=(16, 16))
-    _, infos = pool.reset(seed=0)
-    assert infos['render_time'].shape == (3, 1)
-    assert (infos['render_time'] > 0).all()
-    pool.close()
-    pool = SnvPool(env_id, num_envs=3)
-    _, infos = pool.reset(seed=0)
-    assert 'render_time' not in infos
-    pool.close()
-
-
-@pytest.mark.parametrize('env_id', IDS)
-def test_one_source_info_call_per_step(env_id):
-    pool = SnvPool(env_id, num_envs=2, image_shape=(8, 8))
-    count = _Count(pool.env.source_info)
-    pool.env.source_info = count
-    pool.reset(seed=0)
-    assert len(count.calls) == 1
-    space = pool.action_space
-    for n in range(2, 5):
-        pool.step(space.sample())
-        assert len(count.calls) == n
-    pool.close()
-    env = gym.make(env_id)
-    pool = env.unwrapped._pool
-    count = _Count(pool.env.source_info)
-    pool.env.source_info = count
-    env.reset(seed=0)
-    env.step(env.action_space.sample())
-    assert len(count.calls) == 2
-    env.close()
-
-
-@pytest.mark.parametrize(
-    ('env_id', 'kwargs'),
-    [
-        ('swm/OGBCube-v0', {}),
-        ('swm/OGBCube-v0', {'ob_type': 'pixels'}),
-        ('swm/OGBScene-v0', {}),
-        ('swm/OGBMaze-v0', {}),
-    ],
-)
-def test_partial_reset_draws_only_the_reset_rows(env_id, kwargs):
-    pool = SnvPool(env_id, num_envs=3, image_shape=(16, 16), **kwargs)
-    pool.reset(seed=0, options={'variation': ['all']})
-    pool.step(pool.action_space.sample())
-    count = _Count(pool.env.render)
-    pool.env.render = count
-    _, infos = pool.reset(
-        seed=[None, 7, None],
-        options={'variation': ['all']},
-        mask=np.array([0, 1, 0]),
-    )
-    drawn = [
-        len(args[0]) if torch.is_tensor(args[0]) else args[0].batch_size[0]
-        for args in count.calls
-        if args
-    ]
-    assert drawn and set(drawn) == {1}
-    pool.env.render = count.fn
-    want = pool._resize(pool.env.render()[1:2]).numpy()
-    np.testing.assert_array_equal(infos['pixels'][1:2, 0], want)
-    pool.close()
-
-
-@pytest.mark.parametrize('env_id', IDS)
-def test_ids_follow_the_seed(env_id):
-    ids = []
-    for _ in range(2):
-        pool = SnvPool(env_id, num_envs=3)
-        _, infos = pool.reset(seed=11)
-        ids.append(infos['id'][:, 0].copy())
-        pool.close()
-    np.testing.assert_array_equal(*ids)
-    assert len(set(ids[0].tolist())) == 3

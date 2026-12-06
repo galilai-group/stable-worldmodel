@@ -18,7 +18,7 @@ Three environment families are available:
 - **Scene**: Complex scene with cubes, buttons, a drawer, and a window
 - **Maze**: 2D maze navigation with point-mass, ant, or humanoid agents
 
-The three ids run on [stable-envs](https://github.com/galilai-group/stable-envs), which keeps OGBench's physics, tasks, rewards and info, and steps all the envs of a `World` as one batch. Install them with the `ogbench` extra (`pip install 'stable-worldmodel[ogbench]'`). This extra needs MuJoCo 3.17, so you cannot install it together with the `env` extra. This install split is provisional.
+The three ids run on [stable-envs](https://github.com/galilai-group/stable-envs). It keeps the physics, tasks, rewards and info of OGBench. It steps all the envs of a `World` as one batch. Install them with the `ogbench` extra (`pip install 'stable-worldmodel[ogbench]'`). This extra needs MuJoCo 3.17, so you cannot install it together with the `env` extra. This install split is provisional.
 
 These settings are not available yet, and raise `NotImplementedError`:
 

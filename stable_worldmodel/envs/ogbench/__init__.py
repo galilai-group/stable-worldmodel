@@ -1,18 +1,13 @@
-_MODULES = {
-    'CubeEnv': 'cube_env',
-    'SceneEnv': 'scene_env',
-    'MazeEnv': 'maze_env',
-    'ExpertPolicy': 'expert_policy',
-}
+from stable_worldmodel.envs import lazy_exports
 
-
-def __getattr__(name):
-    if name in _MODULES:
-        import importlib
-
-        module = importlib.import_module(f'.{_MODULES[name]}', __name__)
-        return getattr(module, name)
-    raise AttributeError(name)
-
+__getattr__ = lazy_exports(
+    __name__,
+    {
+        'CubeEnv': 'cube_env',
+        'SceneEnv': 'scene_env',
+        'MazeEnv': 'maze_env',
+        'ExpertPolicy': 'expert_policy',
+    },
+)
 
 __all__ = ['CubeEnv', 'MazeEnv', 'SceneEnv', 'ExpertPolicy']

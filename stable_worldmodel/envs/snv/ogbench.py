@@ -17,6 +17,7 @@ from stable_worldmodel.envs.snv.core import (
     first_column,
     frame_shape,
     per_row,
+    refused,
 )
 
 ACTION_HIGH = np.array([0.05, 0.05, 0.05, 0.3, 1.0])
@@ -160,19 +161,6 @@ def _legacy_set_new_target(pool, index):
     return call
 
 
-def _refused_call(name: str, use: str):
-    def access(pool, index):
-        def call(*args, **kwargs):
-            raise NotImplementedError(
-                f'{name}: envs that run on stable-envs do not support this '
-                f'call; {use}'
-            )
-
-        return call
-
-    return access
-
-
 def _refuse_unmapped(names, where: str) -> None:
     named = sorted(set(names) & set(UNMAPPED_LEAVES))
     if named:
@@ -220,18 +208,8 @@ def _ob_type(kwargs: dict) -> str:
     return 'pixels' if pixels else 'states'
 
 
-def _pixel_space(size):
-    return gym.spaces.Box(0, 255, (size, size, 3), np.uint8)
-
-
 def _state_space(dim):
     return gym.spaces.Box(-np.inf, np.inf, (dim,), np.float64)
-
-
-def _host(value) -> np.ndarray:
-    if torch.is_tensor(value):
-        return value.detach().cpu().numpy()
-    return np.asarray(value)
 
 
 def _pixel_observation(pool, state, out, rows) -> torch.Tensor:
@@ -274,10 +252,10 @@ class ManipulationAdapter(Adapter):
         '_control_timestep': lambda pool, i: pool.adapter.timestep,
         'normalize_action': lambda pool, i: normalize_action,
         'set_new_target': _legacy_set_new_target,
-        'set_state': _refused_call(
+        'set_state': refused(
             'set_state', 'reset with the state option instead'
         ),
-        'set_target_pos': _refused_call(
+        'set_target_pos': refused(
             'set_target_pos',
             'reset with the task_info option, or use evaluate(dataset=...), '
             'whose dataset mapping sets the goal',
@@ -327,7 +305,7 @@ class ManipulationAdapter(Adapter):
         }
         config = super().configure(kwargs)
         space = (
-            _pixel_space(size)
+            gym.spaces.Box(0, 255, (size, size, 3), np.uint8)
             if self.pixels
             else _state_space(_STATE_DIM[self.cell])
         )
@@ -378,7 +356,9 @@ class ManipulationAdapter(Adapter):
             success = cols['success']
             cols['success'] = out['success'].to(success).reshape(success.shape)
         if 'privileged/target_task' in cols:
-            task = _host(cols['privileged/target_task']).astype(np.int64)
+            task = (
+                cols['privileged/target_task'].cpu().numpy().astype(np.int64)
+            )
             cols['privileged/target_task'] = _TARGET_TASKS[self.cell][
                 task.reshape(-1)
             ]
@@ -394,7 +374,7 @@ class ManipulationAdapter(Adapter):
             dtype=torch.uint8,
             device=self.pool.device,
         )
-        mode = _host(state['task.mode']).reshape(-1)[idx]
+        mode = state['task.mode'].cpu().numpy().reshape(-1)[idx]
         drawn = np.flatnonzero(mode == 0)
         if len(drawn):
             frames = self.pool.frames(idx[drawn], goal=True)
@@ -522,10 +502,10 @@ class MazeAdapter(Adapter):
         kwargs['ob_type'] = ob_type
         self.pixels = ob_type == 'pixels'
         self.qpos, self.qvel = _MAZE_QPOS[loco], _MAZE_QVEL[loco]
-        self.fields = self.qpos + self.qvel
+        self.state_width = sum(n for _, n in self.qpos + self.qvel)
         config = super().configure(kwargs)
         space = (
-            _pixel_space(size)
+            gym.spaces.Box(0, 255, (size, size, 3), np.uint8)
             if self.pixels
             else _state_space(_MAZE_STATE_DIM[loco])
         )
@@ -550,7 +530,7 @@ class MazeAdapter(Adapter):
     def reset_options(self, options, rows, state):
         options = dict(options)
         if 'state' in options:
-            width = sum(n for _, n in self.fields)
+            width = self.state_width
             value = np.asarray(options.pop('state'), np.float64)
             if value.shape[-1:] != (width,) or value.ndim not in (1, 2):
                 raise ValueError(
@@ -566,8 +546,9 @@ class MazeAdapter(Adapter):
             return state
         import stable_envs as snv
 
-        width = sum(n for _, n in self.fields)
-        values = per_row(options['state'], rows, (width,), np.float64)
+        values = per_row(
+            options['state'], rows, (self.state_width,), np.float64
+        )
         state = state.clone()
         pick = torch.as_tensor(rows, device=state.device)
         start = 0
@@ -604,9 +585,9 @@ class MazeAdapter(Adapter):
             return info
         values = source()
         for key in _MAZE_STEP_INFO:
-            info[key] = _host(values[key])[0].copy()
+            info[key] = values[key][0].cpu().numpy().copy()
         success = values['success'] if self._success is None else self._success
-        info['success'] = _host(success).reshape(-1)[0].item()
+        info['success'] = success.reshape(-1)[0].item()
         return info
 
 
