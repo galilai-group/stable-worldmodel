@@ -19,6 +19,7 @@ import stable_worldmodel as swm
 from stable_worldmodel.envs.snv import RECORDS
 from stable_worldmodel.policy import RandomPolicy
 from stable_worldmodel.world import SnvPool
+from stable_worldmodel.world.snv_pool import resize_frames
 
 pytest.importorskip('PyFlyt')
 
@@ -198,16 +199,12 @@ def test_render_resolution_sets_the_frame_size():
 
 
 def test_goal_is_the_goal_render_state():
-    from torchvision.transforms.v2.functional import resize
-
     pool = SnvPool(ENV_ID, num_envs=2, image_shape=(64, 64))
     _, infos = pool.reset(seed=0, options={'variation': ['rocket', 'pad']})
     assert pool.env.frame_spec.shape == (480, 480, 3)
     goal = pool.env.render(pool.env.goal_render_state(pool._state))
-    goal = resize(goal.permute(0, 3, 1, 2), [64, 64], antialias=True)
-    np.testing.assert_array_equal(
-        infos['goal'][:, 0], goal.permute(0, 2, 3, 1).numpy()
-    )
+    goal = resize_frames(goal, (64, 64), pool._resample)
+    np.testing.assert_array_equal(infos['goal'][:, 0], goal.numpy())
     pool.close()
 
 
