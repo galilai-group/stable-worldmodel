@@ -1,17 +1,13 @@
-"""Deprecated: import ``PushTWeakPolicy`` from
-``stable_worldmodel.policy``."""
+"""Deprecated: import ``PushTWeakPolicy`` from ``stable_worldmodel.policy``."""
 
-import warnings
-
+from stable_worldmodel.envs.snv.env import deprecated_module
 from stable_worldmodel.policy.experts.pusht import (
     PushTWeakPolicy as WeakPolicy,
 )
 
-warnings.warn(
-    'stable_worldmodel.envs.pusht.expert_policy is deprecated; import '
-    'PushTWeakPolicy from stable_worldmodel.policy',
-    DeprecationWarning,
-    stacklevel=2,
+deprecated_module(
+    'stable_worldmodel.envs.pusht.expert_policy',
+    'import PushTWeakPolicy from stable_worldmodel.policy',
 )
 
 __all__ = ['WeakPolicy']

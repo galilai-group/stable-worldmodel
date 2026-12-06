@@ -68,10 +68,10 @@ env = [
     "ale-py",
 ]
 
-# Provisional install split, pending the owner. Each stable-envs family
-# extra that pins a MuJoCo line is an extra of its own: fetch takes MuJoCo
-# 3.11 (as env does, for gymnasium-robotics), dmc and ogbench take 3.17.
-# The two lines do not install together; see [tool.uv] conflicts.
+# Each stable-envs family extra that pins a MuJoCo line is an extra of its
+# own: fetch takes MuJoCo 3.11 (as env does, for gymnasium-robotics), dmc
+# and ogbench take 3.17. The two lines do not install together; see
+# [tool.uv] conflicts.
 fetch = [
     "stable-envs[robotics] @ git+https://github.com/galilai-group/stable-envs@2c8f5f1deef1adf451992a7c53ce52db73c70b0f",
 ]

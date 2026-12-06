@@ -1,16 +1,8 @@
-_LAZY = {
-    'TwoRoomEnv': 'env',
-    'ExpertPolicy': 'expert_policy',
-}
+from stable_worldmodel.envs import lazy_exports
 
-
-def __getattr__(name):
-    if name in _LAZY:
-        import importlib
-
-        module = importlib.import_module(f'{__name__}.{_LAZY[name]}')
-        return getattr(module, name)
-    raise AttributeError(name)
-
+__getattr__ = lazy_exports(
+    __name__,
+    {'TwoRoomEnv': 'env', 'ExpertPolicy': 'expert_policy'},
+)
 
 __all__ = ['ExpertPolicy', 'TwoRoomEnv']
