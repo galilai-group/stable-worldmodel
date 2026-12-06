@@ -55,7 +55,7 @@ jobs:
 
   mujoco-317:
     # The dmc and ogbench extras pin MuJoCo 3.17, which env and fetch do not
-    # take. Each family adds its test files to the list below.
+    # take. Each family adds its test files to the pytest command below.
     runs-on: ubuntu-latest
     env:
       MUJOCO_GL: osmesa
@@ -73,10 +73,17 @@ jobs:
       with:
         python-version: "3.12"
     - name: Dependencies
-      run: uv sync --extra dmc --extra ogbench --extra data
+      # The PushT and TwoRoom dependencies of the core tests; the env extra
+      # does not install with MuJoCo 3.17.
+      run: |
+        uv sync --extra dmc --extra ogbench --extra data
+        uv pip install pygame "pymunk==7.2.0" shapely \
+          opencv-python-headless matplotlib
     - name: Tests
-      # Each family that needs MuJoCo 3.17 runs its test files here.
-      run: uv run python -c "import stable_envs, stable_worldmodel"
+      run: >-
+        uv run --no-sync pytest
+        tests/test_snv_core.py
+        tests/envs/test_snv_world.py
 
 
   docs:
