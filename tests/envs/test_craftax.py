@@ -7,20 +7,28 @@ upstream ``EnvState`` and the PRNG key) before each step, so each step
 compares one transition from the same state.
 """
 
-import importlib
-import warnings
-
 import gymnasium as gym
 import numpy as np
 import pytest
 
 import stable_worldmodel as swm
 from stable_worldmodel import spaces as swm_spaces
-from stable_worldmodel.envs.snv import NO_DATASET_MAPPING, RECORDS
+from stable_worldmodel.envs.snv import NO_DATASET_MAPPING, RECORDS, SnvEnv
 from stable_worldmodel.policy import RandomPolicy
-from stable_worldmodel.world import EnvPool, SnvPool
+from stable_worldmodel.world import SnvPool
 
-from ._snv import FakeDataset, lockstep, mse
+from ._snv import (
+    FakeDataset,
+    assert_deprecated_module,
+    assert_same_columns,
+    assert_same_info,
+    gym_lockstep,
+    lockstep,
+    mse,
+    old_id,
+    pair,
+    random_step,
+)
 from .legacy import craftax as legacy
 
 OLD = {
@@ -41,17 +49,8 @@ FRAME_MSE = 0.01
 ATOL = 1e-6
 
 
-def _old_id(env_id):
-    old = env_id.replace('swm/', 'swm-test/Old')
-    if old not in gym.registry:
-        gym.register(id=old, entry_point=OLD[env_id])
-    return old
-
-
-def _world_kwargs(env_id):
-    if env_id in PIXELS:
-        return {'image_shape': (32, 32)}
-    return {'add_pixels': False}
+def _pair(env_id, **kwargs):
+    return pair(env_id, old_id(env_id, OLD[env_id]), **kwargs)
 
 
 def _actions(env_id, steps, num_envs, seed=0):
@@ -133,29 +132,11 @@ def test_same_state_rollout_matches_the_old_env(env_id):
 def test_gym_make_matches_the_old_env(env_id):
     env = gym.make(env_id)
     old = OLD[env_id](render_mode='rgb_array')
-    assert env.observation_space == old.observation_space
-    assert env.action_space == old.action_space
-    obs, info = env.reset(seed=3)
-    old_obs, old_info = old.reset(seed=3)
-    np.testing.assert_allclose(obs, old_obs, rtol=0, atol=ATOL)
-    assert info == old_info
-    for action in _actions(env_id, 30, 1)[:, 0]:
-        obs, reward, terminated, truncated, info = env.step(action)
-        old_obs, old_reward, old_terminated, old_truncated, old_info = (
-            old.step(action)
-        )
-        np.testing.assert_allclose(obs, old_obs, rtol=0, atol=ATOL)
-        assert reward == old_reward
-        assert (terminated, truncated) == (old_terminated, old_truncated)
-        assert set(info) == set(old_info)
-        for key, value in old_info.items():
-            if key == 'env_name':
-                assert info[key] == value
-                continue
-            assert type(info[key]) is type(value), key
-            assert info[key].dtype == value.dtype, key
-            assert info[key].shape == value.shape, key
-            np.testing.assert_array_equal(info[key], value, err_msg=key)
+    steps = _actions(env_id, 30, 1)[:, 0]
+    for _, out, old_out in gym_lockstep(env, old, steps):
+        np.testing.assert_allclose(out[0], old_out[0], rtol=0, atol=ATOL)
+        assert out[1:-1] == old_out[1:-1]
+        assert_same_info(out[-1], old_out[-1])
     if env_id in PIXELS:
         np.testing.assert_array_equal(env.render(), old.render())
     env.close()
@@ -164,22 +145,11 @@ def test_gym_make_matches_the_old_env(env_id):
 
 @pytest.mark.parametrize('env_id', IDS)
 def test_info_columns_match_the_old_env(env_id):
-    kwargs = _world_kwargs(env_id)
-    new = swm.World(env_id, num_envs=2, **kwargs)
-    old = swm.World(_old_id(env_id), num_envs=2, **kwargs)
-    assert isinstance(new.envs, SnvPool) and isinstance(old.envs, EnvPool)
-    for world in (new, old):
-        world.set_policy(RandomPolicy(seed=0))
-        world.envs.reset(seed=0)
-        world.infos = world.envs.step(world.policy.get_action(None))[-1]
-    assert set(new.infos) == set(old.infos)
-    assert not any(k.startswith('Achievements/') for k in new.infos)
-    for key in old.infos:
-        if key == 'env_name':
-            assert new.infos[key] == old.infos[key]
-            continue
-        assert np.shape(new.infos[key]) == np.shape(old.infos[key]), key
-        assert new.infos[key].dtype == old.infos[key].dtype, key
+    kwargs = {} if env_id in PIXELS else {'add_pixels': False}
+    new, old = _pair(env_id, **kwargs)
+    infos = random_step(new)
+    assert not any(k.startswith('Achievements/') for k in infos)
+    assert_same_columns(infos, random_step(old))
     new.close()
     old.close()
 
@@ -191,8 +161,7 @@ def test_info_columns_match_the_old_env(env_id):
 @pytest.mark.parametrize('env_id', PIXELS)
 def test_resized_pixels_against_the_old_world(env_id, image_shape, resample):
     kwargs = {'image_shape': image_shape, 'image_resample': resample}
-    new = swm.World(env_id, num_envs=2, **kwargs)
-    old = swm.World(_old_id(env_id), num_envs=2, **kwargs)
+    new, old = _pair(env_id, **kwargs)
     _, a = new.envs.reset(seed=5)
     _, b = old.envs.reset(seed=5)
     for action in _actions(env_id, 30, 2):
@@ -213,8 +182,7 @@ def test_resized_pixels_against_the_old_world(env_id, image_shape, resample):
 def test_nearest_resize_matches_the_old_frames(shape):
     env_id = 'swm/CraftaxClassicPixels-v1'
     kwargs = {'image_shape': shape, 'image_resample': 'nearest'}
-    new = swm.World(env_id, num_envs=2, **kwargs)
-    old = swm.World(_old_id(env_id), num_envs=2, **kwargs)
+    new, old = _pair(env_id, **kwargs)
     _, a = new.envs.reset(seed=1)
     _, b = old.envs.reset(seed=1)
     np.testing.assert_array_equal(a['pixels'], b['pixels'])
@@ -315,13 +283,7 @@ def test_dataset_evaluation_raises():
 
 
 def test_old_import_path():
-    from stable_worldmodel.envs.snv import SnvEnv
-
-    with warnings.catch_warnings():
-        warnings.simplefilter('ignore', DeprecationWarning)
-        from stable_worldmodel.envs.craftax import craftax as old
-    with pytest.warns(DeprecationWarning, match='deprecated'):
-        importlib.reload(old)
+    old = assert_deprecated_module('stable_worldmodel.envs.craftax.craftax')
     ref, _ = legacy.CraftaxClassicSymbolicWrapper(seed=7).reset()
     with pytest.warns(DeprecationWarning, match='CraftaxClassicSymbolic'):
         env = old.CraftaxClassicSymbolicWrapper(seed=7)

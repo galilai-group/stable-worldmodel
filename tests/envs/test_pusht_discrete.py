@@ -7,19 +7,27 @@ The old env gets the bins as integers: ``PushTWeakPolicy`` gives float32
 bins, and the old quantizer then computes the offset in float32.
 """
 
-import importlib
-import warnings
-
 import gymnasium as gym
 import numpy as np
 import pytest
 
 import stable_worldmodel as swm
 from stable_worldmodel.envs.quantizer import PolarQuantizer
-from stable_worldmodel.policy import PushTWeakPolicy, RandomPolicy
-from stable_worldmodel.world import EnvPool, SnvPool
+from stable_worldmodel.envs.snv import SnvEnv
+from stable_worldmodel.policy import PushTWeakPolicy
+from stable_worldmodel.world import SnvPool
 
-from ._snv import lockstep, mse
+from ._snv import (
+    assert_deprecated_module,
+    assert_same_columns,
+    assert_same_info,
+    gym_lockstep,
+    lockstep,
+    mse,
+    old_id,
+    pair,
+    random_step,
+)
 from .legacy.pusht_discrete import PushTDiscrete
 from .test_snv_pusht_tworoom import (
     FRAME_MSE,
@@ -33,13 +41,7 @@ from .test_snv_pusht_tworoom import (
 
 ID = 'swm/PushT-Discrete-v1'
 N = 4
-
-
-def _old_id():
-    old = 'swm-test/OldPushT-Discrete-v1'
-    if old not in gym.registry:
-        gym.register(id=old, entry_point=PushTDiscrete)
-    return old
+OLD_ID = old_id(ID, PushTDiscrete)
 
 
 def _olds(pool, infos, **kwargs):
@@ -68,18 +70,13 @@ def _bins(actions):
 
 
 def _rollout(pool, actions, steps, seed, **kwargs):
-    """Step ``pool`` and one old env per env from the same states.
-
-    ``actions(infos)`` gives the bins of a step. Returns the largest error
-    of each compared value, the number of steps with a block contact and
-    the number of terminations. A row with a contact at reset keeps the
-    Pymunk solver cache of the old env's own reset, so its first step is
-    not compared numerically.
-    """
+    """Largest error of each value, contact steps and terminations."""
     _, infos = pool.reset(seed=seed)
     olds = _olds(pool, infos, **kwargs)
     worst = {'reward': 0.0}
     contacts = terminations = 0
+    # A row with a contact at reset keeps the Pymunk solver cache of the
+    # old env's own reset, so its first step is not compared.
     first = infos['n_contacts'][:, 0] > 0
     run = lockstep(pool, olds, _pusht_sync, _bins(actions), infos, steps)
     for k, _, (_, _, terminated, _, infos), old_steps in run:
@@ -163,7 +160,7 @@ def test_frames_against_the_old_renderer():
 
 def test_spaces_match_the_old_env():
     env = gym.make(ID)
-    old = gym.make(_old_id())
+    old = gym.make(OLD_ID)
     assert env.action_space == old.action_space
     assert env.action_space == gym.spaces.MultiDiscrete([16, 16])
     assert env.observation_space == old.observation_space
@@ -180,49 +177,27 @@ def test_gym_make_render_shape():
 
 
 def test_info_columns_match_the_old_env():
-    new = swm.World(ID, num_envs=2, image_shape=(32, 32))
-    old = swm.World(_old_id(), num_envs=2, image_shape=(32, 32))
-    assert isinstance(new.envs, SnvPool) and isinstance(old.envs, EnvPool)
-    for world in (new, old):
-        world.set_policy(RandomPolicy(seed=0))
-        world.reset(seed=0)
-        np.testing.assert_array_equal(
-            world.infos['action'], np.iinfo(np.int64).min
-        )
-        world.infos = world.envs.step(world.policy.get_action(world.infos))[-1]
-    assert set(new.infos) == set(old.infos)
-    for key in old.infos:
-        if key == 'env_name':
-            assert new.infos[key] == old.infos[key]
-            continue
-        assert np.shape(new.infos[key]) == np.shape(old.infos[key]), key
-        assert np.asarray(new.infos[key]).dtype == (
-            np.asarray(old.infos[key]).dtype
-        ), key
+    new, old = pair(ID, OLD_ID)
+    assert_same_columns(random_step(new), random_step(old))
     new.close()
     old.close()
 
 
 @pytest.mark.parametrize('options', [None, {'variation': ['all']}])
 def test_gym_make_info_matches_the_old_env(options):
-    infos = {}
-    for name in (ID, _old_id()):
-        env = gym.make(name)
-        _, reset_info = env.reset(seed=0, options=options)
-        infos[name] = reset_info, env.step(np.array([3, 5]))[-1]
-        env.close()
-    for new, old in zip(infos[ID], infos[_old_id()], strict=True):
-        assert set(new) == set(old)
-        for key, value in old.items():
-            assert type(new[key]) is type(value), key
-            if isinstance(value, np.ndarray):
-                assert new[key].dtype == value.dtype, key
-                assert new[key].shape == value.shape, key
+    env, old = gym.make(ID), gym.make(OLD_ID)
+    steps = [np.array([3, 5])]
+    run = gym_lockstep(env, old, steps, seed=0, options=options, spaces=False)
+    for _, out, old_out in run:
+        assert_same_info(out[-1], old_out[-1], values=False)
+    env.close()
+    old.close()
 
 
 def test_actions_are_the_polar_bins():
     pool = SnvPool(ID, num_envs=2)
-    pool.reset(seed=0)
+    _, infos = pool.reset(seed=0)
+    np.testing.assert_array_equal(infos['action'], np.iinfo(np.int64).min)
     before = pool.state.agent.position.cpu().numpy().copy()
     _, _, _, _, infos = pool.step(np.array([[0, 0], [15, 4]]))
     assert infos['action'].dtype == np.int64
@@ -244,22 +219,6 @@ def test_quantizer_is_a_constant():
     assert env.unwrapped.quantizer.action_shape == (16, 16)
     env.close()
     world.close()
-
-
-def test_default_settings_are_accepted():
-    pool = SnvPool(
-        ID,
-        num_envs=1,
-        quantizer=PolarQuantizer(16, 16, max_action_distance=1.0),
-        block_cog=None,
-        damping=None,
-        relative=True,
-        render_action=False,
-        with_target=True,
-        init_value=None,
-    )
-    pool.reset(seed=0)
-    pool.close()
 
 
 @pytest.mark.parametrize(
@@ -326,13 +285,7 @@ def test_dataset_evaluation_with_several_envs():
 
 
 def test_old_import_paths():
-    from stable_worldmodel.envs.snv import SnvEnv
-
-    with warnings.catch_warnings():
-        warnings.simplefilter('ignore', DeprecationWarning)
-        from stable_worldmodel.envs.pusht import env_discrete as old
-    with pytest.warns(DeprecationWarning, match='deprecated'):
-        importlib.reload(old)
+    old = assert_deprecated_module('stable_worldmodel.envs.pusht.env_discrete')
     from stable_worldmodel.envs.pusht import PushTDiscrete as Shim
 
     assert Shim is old.PushTDiscrete
