@@ -32,7 +32,6 @@ from stable_worldmodel.envs.snv.core import (
     Adapter,
     Record,
     _seeded_bits,
-    _walk,
     frame_shape,
 )
 from stable_worldmodel.wrapper.default import _resolve_resample
@@ -64,6 +63,10 @@ def resize_frames(
     return chw.permute(0, 2, 3, 1)
 
 
+def _np_dtype(dtype: torch.dtype) -> np.dtype:
+    return torch.empty(0, dtype=dtype).numpy().dtype
+
+
 def _zeros(value, batch: int):
     if torch.is_tensor(value):
         return value.new_zeros((batch, *value.shape[1:]))
@@ -88,11 +91,7 @@ def _numpy(value, batch: int) -> np.ndarray:
 
 
 def _to_host(values: Mapping[str, Any], batch: int) -> dict[str, Any]:
-    """NumPy copies of ``values``, with one transfer for device tensors.
-
-    Device tensors are packed as bytes into one buffer, moved once, and
-    unpacked. Strings stay NumPy object arrays.
-    """
+    """NumPy copies of ``values``, with one transfer for all device tensors."""
     device = {
         k: v.detach()
         for k, v in values.items()
@@ -108,7 +107,7 @@ def _to_host(values: Mapping[str, Any], batch: int) -> dict[str, Any]:
         start = 0
         for (k, v), part in zip(device.items(), parts, strict=True):
             n = part.numel()
-            dtype = torch.empty(0, dtype=v.dtype).numpy().dtype
+            dtype = _np_dtype(v.dtype)
             out[k] = flat[start : start + n].view(dtype).reshape(v.shape)
             start += n
     for k, v in values.items():
@@ -374,11 +373,7 @@ def _same(a, b) -> bool:
 
 
 def _stack(values: list, rows: np.ndarray):
-    """One value, if every reset env has the same, else ``(num_envs, ...)``.
-
-    Dicts that differ stay a list of one dict per env. The envs that do not
-    reset take the value of the first one that does.
-    """
+    """One value if every reset env has the same, else one value per env."""
     picked = [values[i] for i in np.flatnonzero(rows)]
     first = picked[0]
     if all(_same(first, v) for v in picked[1:]):
@@ -469,7 +464,6 @@ class SnvPool:
     Args:
         env_name: ``swm/*`` id with a record in
             :data:`stable_worldmodel.envs.snv.RECORDS`.
-        num_envs: Number of envs.
         image_shape: ``(H, W)`` of ``pixels`` and ``goal``. None records no
             ``pixels`` and keeps ``goal`` at the size it is drawn.
         max_episode_steps: Steps after which an env is truncated, or None.
@@ -546,10 +540,6 @@ class SnvPool:
         self._render_states = callable(
             getattr(self.env, 'to_render_state', None)
         )
-        self._leaf_layout = {
-            p: (o, w, tuple(_walk(self.env.variation_space, p).shape))
-            for p, o, w in self.env.variation_space.flat_layout()
-        }
         self._last_columns: dict[str, Any] = {}
         self._frame_cache: dict[tuple, tuple[torch.Tensor, float]] = {}
         self._warned_callables = False
@@ -586,7 +576,7 @@ class SnvPool:
             )
         dtype = self.record.action_dtype
         if dtype is None:
-            dtype = torch.empty(0, dtype=spec.dtype).numpy().dtype
+            dtype = _np_dtype(spec.dtype)
         low, high = (
             np.broadcast_to(np.asarray(v, dtype), spec.shape)
             for v in (spec.low, spec.high)
@@ -633,11 +623,7 @@ class SnvPool:
         Raises:
             KeyError: If the class has no such variation leaf.
         """
-        if path not in self._leaf_layout:
-            raise KeyError(f'{self.cls} has no variation leaf {path!r}')
-        offset, width, shape = self._leaf_layout[path]
-        rows = self.env.get_variation()[:, offset : offset + width]
-        return rows.reshape(-1, *shape)
+        return self.adapter.variation.installed_leaf(path)
 
     def source_info(self):
         """``env.source_info`` of the current State, computed once."""
@@ -864,10 +850,8 @@ class SnvPool:
         self.env.close()
 
     def _no_action(self) -> np.ndarray:
-        """The ``action`` column after a reset, as ``MegaWrapper`` gives it.
-
-        A NaN cast to int64 is the int64 minimum.
-        """
+        """The ``action`` column after a reset, as ``MegaWrapper`` gives it:
+        NaN cast to int64."""
         dtype = self.single_action_space.dtype
         if np.dtype(dtype).kind in 'iu':
             return np.full(self.action_space.shape, np.iinfo(np.int64).min)
@@ -904,11 +888,8 @@ class SnvPool:
         return out
 
     def _reseed(self, seeds: np.ndarray) -> None:
-        """Restart the pool's generator from the seeds of a reset.
-
-        The generator object stays the same, as the variation map holds
-        it too.
-        """
+        """Restart the pool's generator, which the variation map shares,
+        from the seeds of a reset."""
         entropy = [int(v) % 2**64 for v in seeds] + [_RNG_TAG]
         fresh = np.random.default_rng(np.random.SeedSequence(entropy))
         self._rng.bit_generator.state = fresh.bit_generator.state
@@ -920,14 +901,7 @@ class SnvPool:
         self._frame_cache.clear()
 
     def _read_variation(self, rows) -> dict[str, Any]:
-        """Read the variation of ``rows``: it holds for the episode.
-
-        The device copy, which the state router reads, takes the rows at
-        once. The returned values move to the host with the columns.
-
-        A leaf whose ``read`` is a name reads the State fields and the
-        record names only, not the variation of the last episode.
-        """
+        """Read the variation of ``rows``, which holds for the episode."""
         import stable_envs as snv
 
         variation = self.adapter.variation
@@ -967,14 +941,9 @@ class SnvPool:
                 self._snapshot[name][rows] = value[rows]
 
     def _render(self, idx, goal=False) -> torch.Tensor:
-        """``(n, H, W, 3)`` frames of the rows ``idx`` at the drawn size.
-
-        The pool chooses how it draws some rows when it makes the env. A
-        class with ``to_render_state`` keeps the appearance in the State,
-        so the rows draw from their RenderState (or their goal render
-        state). Other classes draw the rows with the compiled variation of
-        those rows.
-        """
+        """``(n, H, W, 3)`` frames of the rows ``idx`` at the drawn size,
+        from their RenderState if the class has ``to_render_state``, else
+        with their compiled variation."""
         if len(idx) == self.num_envs and not goal:
             return self.env.render()
         pick = torch.as_tensor(idx, dtype=torch.long)
@@ -989,7 +958,6 @@ class SnvPool:
         if self._render_states:
             return self.env.render(state)
         variation = self.env.get_variation()
-        # DM Control takes compiled rows only as ``style``.
         return self.env.render(
             state, style=variation[pick.to(variation.device)]
         )
@@ -1030,14 +998,11 @@ class SnvPool:
         """``pixels`` or ``goal`` values of ``(n, H, W, 3)`` uint8 frames."""
         shape = self.image_shape
         if shape is not None and tuple(frames.shape[1:3]) != shape:
-            frames = self._resize(frames)
+            frames = resize_frames(frames, shape, self._resample)
         transform = self._transforms[key]
         if transform is None:
             return frames
         return self._transform(key, transform, frames)
-
-    def _resize(self, frames: torch.Tensor) -> torch.Tensor:
-        return resize_frames(frames, self.image_shape, self._resample)
 
     def _transform(self, key, transform, frames: torch.Tensor):
         if self._batched[key]:
@@ -1065,11 +1030,8 @@ class SnvPool:
         )
 
     def _gather(self, rows, out, extra=None, snap=None) -> tuple[dict, dict]:
-        """Info columns and frames of this reset or step, on the host.
-
-        Every device value, ``extra`` and the variation ``snap`` of a reset
-        included, moves in one transfer.
-        """
+        """Info columns and frames of this reset or step, moved to the host
+        in one transfer."""
         b = self.num_envs
         idx = np.flatnonzero(rows)
         cols = self.adapter.columns(self.state, out, self.source_info, rows)
@@ -1105,9 +1067,8 @@ class SnvPool:
         return moved, images
 
     def _merge_columns(self, cols: dict, idx, reset: bool) -> dict:
-        """Columns of every env: after a reset, a value of the reset rows
-        only goes into the last value of its column. Keeps the last value
-        of each column for the state router."""
+        """Columns of every env; after a reset, only the reset rows take the
+        new values."""
         b = self.num_envs
         for k, v in cols.items():
             if not (torch.is_tensor(v) or isinstance(v, np.ndarray)):
