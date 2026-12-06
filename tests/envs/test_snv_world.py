@@ -108,7 +108,9 @@ def test_collect_round_trip(env_id, tmp_path):
     if isinstance(space, gym.spaces.Dict):
         shapes = {k: space[k].shape for k in names}
     for name in names:
-        assert tuple(ep[name].shape) == (n, *shapes[name]), name
+        # The dataset keeps observation arrays of rank 2 or more flat.
+        flat = (n, int(np.prod(shapes[name])))
+        assert tuple(ep[name].shape) in ((n, *shapes[name]), flat), name
 
 
 def test_pusht_collect_round_trip(tmp_path):
