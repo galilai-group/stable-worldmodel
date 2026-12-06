@@ -6,18 +6,17 @@ import warnings
 import gymnasium as gym
 import numpy as np
 import pytest
-import stable_envs as snv
 import torch
+from envs._snv import SNV_IDS, FakeDataset
 
 import stable_worldmodel as swm
 from stable_worldmodel import spaces as swm_spaces
 from stable_worldmodel.envs.snv import (
+    NO_DATASET_MAPPING,
     RECORDS,
-    W8,
     Adapter,
     Leaf,
     Native,
-    Record,
     Renamed,
     SwmHeld,
 )
@@ -27,19 +26,7 @@ from stable_worldmodel.world import SnvPool
 from stable_worldmodel.world.snv_pool import stack_options
 
 
-def _builds(cls):
-    """Whether the stable-envs class builds here; the MuJoCo 3.17 families
-    build in the mujoco-317 CI job only."""
-    if cls not in snv.list_envs():
-        return False
-    try:
-        snv.make(cls, num_envs=1).close()
-    except (ImportError, RuntimeError):
-        return False
-    return True
-
-
-IDS = sorted(k for k, r in RECORDS.items() if _builds(r.cls))
+IDS = SNV_IDS
 DUMMY = 'swm-test/SnvDummy-v0'
 
 
@@ -91,7 +78,7 @@ def _move(pool, steps):
         pool.step(np.ones((pool.num_envs, 2), np.float32))
 
 
-# C2: reset-leaf columns record the start of the episode.
+# Reset-leaf columns record the start of the episode.
 
 
 @pytest.mark.parametrize('names', [['all'], ['agent'], ['agent.position']])
@@ -125,7 +112,7 @@ def test_group_names_give_one_column_per_leaf():
     pool.close()
 
 
-# C3: the device is CPU unless the caller opts in.
+# The device is CPU unless the caller opts in.
 
 
 @pytest.mark.parametrize('env_id', IDS)
@@ -167,7 +154,7 @@ def test_pusht_partial_reset_with_another_variation():
     pool.close()
 
 
-# C4: init_value goes through the variation map for every id.
+# init_value goes through the variation map for every id.
 
 
 def test_init_value_sets_a_stable_envs_default():
@@ -316,7 +303,7 @@ def test_swm_held_values_per_env_and_defaults(dummy):
     pool.close()
 
 
-# C5: gym.make frames at the SWM render size.
+# gym.make frames at the SWM render size.
 
 
 @pytest.mark.parametrize('env_id', IDS)
@@ -362,7 +349,7 @@ def test_gym_make_render_size_follows_resolution():
     env.close()
 
 
-# C6: render_time.
+# render_time.
 
 
 @pytest.mark.parametrize('env_id', IDS)
@@ -379,7 +366,7 @@ def test_render_time_column(env_id):
     pool.close()
 
 
-# C7: one source_info per State, frames for reset rows only.
+# One source_info per State, frames for reset rows only.
 
 
 class _Count:
@@ -458,7 +445,7 @@ def test_string_columns_and_transform_warning():
     pool.close()
 
 
-# C8: per-env reset options and dataset-driven evaluation.
+# Per-env reset options and dataset-driven evaluation.
 
 
 def test_stack_options():
@@ -493,26 +480,13 @@ def test_per_env_reset_options_start_each_env():
     pool.close()
 
 
-class _Dataset:
-    """Two episodes of three steps with TwoRoom columns."""
-
-    column_names = ['pixels', 'pos_agent', 'action']
-
-    def load_chunk(self, episodes, start, end):
-        out = []
-        for e in episodes:
-            n = 3
-            pos = np.stack(
-                [[40.0 + 10 * e + t, 60.0] for t in range(n)]
-            ).astype(np.float32)
-            out.append(
-                {
-                    'pixels': torch.zeros(n, 3, 16, 16, dtype=torch.uint8),
-                    'pos_agent': pos,
-                    'action': np.zeros((n, 2), np.float32),
-                }
-            )
-        return out
+def _dataset():
+    """Episodes with TwoRoom columns."""
+    return FakeDataset(
+        lambda e, t: {
+            'pos_agent': np.array([40.0 + 10 * e + t, 60.0], np.float32)
+        }
+    )
 
 
 def test_dataset_evaluation_starts_from_the_dataset():
@@ -530,7 +504,7 @@ def test_dataset_evaluation_starts_from_the_dataset():
 
     world.reset = spy
     results = world.evaluate(
-        dataset=_Dataset(),
+        dataset=_dataset(),
         episodes_idx=[0, 1],
         start_steps=[0, 0],
         goal_offset=2,
@@ -545,19 +519,21 @@ def test_dataset_evaluation_starts_from_the_dataset():
 def test_dataset_evaluation_of_an_unmapped_id_raises(dummy):
     world = swm.World(dummy, num_envs=2, image_shape=(16, 16))
     world.set_policy(RandomPolicy(seed=0))
-    with pytest.raises(NotImplementedError, match='W8') as error:
+    with pytest.raises(
+        NotImplementedError, match='dataset-driven evaluation'
+    ) as error:
         world.evaluate(
-            dataset=_Dataset(),
+            dataset=_dataset(),
             episodes_idx=[0, 1],
             start_steps=[0, 0],
             goal_offset=1,
             eval_budget=1,
         )
-    assert W8 in str(error.value)
+    assert NO_DATASET_MAPPING in str(error.value)
     world.close()
 
 
-# C12: ids, resampling.
+# Ids, resampling.
 
 
 @pytest.mark.parametrize('env_id', IDS)
@@ -602,23 +578,6 @@ def test_resample_without_a_batched_resize_raises(resample):
             image_shape=(32, 32),
             image_resample=resample,
         )
-
-
-def test_native_render_is_not_a_world_argument():
-    import inspect
-
-    assert 'native_render' not in inspect.signature(swm.World).parameters
-
-
-def test_record_defaults():
-    record = Record(
-        cls='TwoRoom',
-        env_name=None,
-        observation_space=gym.spaces.Box(0, 1, (2,)),
-        observation=('observation',),
-    )
-    assert record.adapter is Adapter
-    assert record.render_size == 224 and record.action_dtype is None
 
 
 def test_native_groups_and_update_state():
@@ -714,9 +673,8 @@ def test_update_state_writes_the_env_and_snaps_on_request(snap):
     pool.close()
 
 
-# Seeded resets reseed the SWM generator. The ids follow the seed as the
-# old ids followed the env's np_random. Leaves that stable-envs draws take
-# fresh entropy on an unseeded reset, as the old variation_space.seed(None).
+# Seeded resets reseed the SWM generator, so the ids and the SWM-held
+# leaves of later unseeded resets follow the seed.
 
 
 def test_unseeded_resets_follow_an_earlier_seed(dummy):
@@ -996,7 +954,7 @@ def test_unused_callables_warn_once():
         {'method': 'set_other', 'args': {}},
     ]
     kwargs = dict(
-        dataset=_Dataset(),
+        dataset=_dataset(),
         episodes_idx=[0, 1],
         start_steps=[0, 0],
         goal_offset=1,

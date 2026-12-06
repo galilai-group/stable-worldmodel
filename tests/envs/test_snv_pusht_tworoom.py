@@ -13,6 +13,7 @@ from PIL import Image
 from stable_worldmodel.policy import PushTWeakPolicy, TwoRoomExpert
 from stable_worldmodel.world import SnvPool
 
+from ._snv import FakeDataset, lockstep, mse
 from .legacy.pusht import PushT as OldPushT
 from .legacy.two_room import TwoRoomEnv as OldTwoRoom
 
@@ -20,15 +21,12 @@ N = 4
 STEPS = 200
 FRAME_STEPS = 50
 # Raw MSE (uint8 scale) of the frames at 224, same states. PushT differs
-# at the edge pixels of the block and goal polygons.
+# at the edge pixels of the block and goal polygons. Measured 1.85 (PushT)
+# and 0.00 (TwoRoom).
 FRAME_MSE = {'swm/PushT-v1': 3.0, 'swm/TwoRoom-v1': 0.01}
 # Largest error of one step from the same state. stable-envs ports the
 # Pymunk contact solver, which differs from Pymunk numerically at contacts.
 TOLERANCE = {'swm/PushT-v1': 1e-6, 'swm/TwoRoom-v1': 1e-6}
-
-
-def _mse(a, b):
-    return float(((a.astype(np.float64) - b.astype(np.float64)) ** 2).mean())
 
 
 def _old_values(space, values, i):
@@ -135,7 +133,6 @@ def _rollout(env_id, pool, policy, steps, seed, absolute=False, **kwargs):
     old env's own reset, which the sync does not write, so its first step
     is not compared numerically.
     """
-    sync = CASES[env_id][1]
     policy.set_env(pool)
     _, infos = pool.reset(seed=seed)
     olds = _olds(env_id, pool, infos, **kwargs)
@@ -144,16 +141,18 @@ def _rollout(env_id, pool, policy, steps, seed, absolute=False, **kwargs):
     first = np.zeros(pool.num_envs, bool)
     if env_id == 'swm/PushT-v1':
         first = infos['n_contacts'][:, 0] > 0
-    for k in range(steps):
-        for i, old in enumerate(olds):
-            sync(old, pool, i)
+
+    def act(infos):
         action = policy.get_action(infos)
-        if absolute:
-            agent = pool.state.agent.position.cpu().numpy()
-            action = np.clip(agent + 100 * action, 0, 512).astype(np.float32)
-        _, _, terminated, _, infos = pool.step(action)
-        for i, old in enumerate(olds):
-            obs, old_reward, old_terminated, _, info = old.step(action[i])
+        if not absolute:
+            return action
+        agent = pool.state.agent.position.cpu().numpy()
+        return np.clip(agent + 100 * action, 0, 512).astype(np.float32)
+
+    run = lockstep(pool, olds, CASES[env_id][1], act, infos, steps)
+    for k, _, (_, _, terminated, _, infos), old_steps in run:
+        for i, old_step in enumerate(old_steps):
+            obs, old_reward, old_terminated, _, info = old_step
             if not (k == 0 and first[i]):
                 errors = _step_errors(env_id, infos, i, obs, info)
                 errors['reward'] = abs(infos['reward'][i, 0] - old_reward)
@@ -173,10 +172,6 @@ def test_same_state_rollout_matches_the_old_env(env_id):
     pool = SnvPool(env_id, num_envs=N)
     policy = CASES[env_id][2](seed=0)
     worst, contacts, terminations = _rollout(env_id, pool, policy, STEPS, 3)
-    print(
-        f'{env_id} worst step error: {worst}, contact steps: {contacts}, '
-        f'terminations: {terminations}'
-    )
     if env_id == 'swm/PushT-v1':
         assert contacts > 0
     else:
@@ -207,7 +202,6 @@ def test_pusht_settings_match_the_old_env(kwargs):
         absolute=kwargs.get('relative') is False,
         **kwargs,
     )
-    print(f'PushT {kwargs} worst step error: {worst}, contacts: {contacts}')
     assert contacts > 0
     assert max(worst.values()) < TOLERANCE[env_id], worst
     pool.close()
@@ -232,25 +226,11 @@ def test_frames_against_the_old_renderer(env_id):
     policy.set_env(pool)
     _, infos = pool.reset(seed=5)
     olds = _olds(env_id, pool, infos)
-    errors = {224: [], 64: []}
-    for _ in range(FRAME_STEPS):
-        for i, old in enumerate(olds):
-            sync(old, pool, i)
-        action = policy.get_action(infos)
-        _, _, _, _, infos = pool.step(action)
+    errors = []
+    for _ in lockstep(pool, olds, sync, policy.get_action, infos, FRAME_STEPS):
         new = pool.frames(np.arange(N)).numpy()
-        for i, old in enumerate(olds):
-            old.step(action[i])
-            frame = old.render()
-            errors[224].append(_mse(new[i], frame))
-            small = Image.fromarray(frame).resize((64, 64), Image.BILINEAR)
-            errors[64].append(_mse(infos['pixels'][i, 0], np.asarray(small)))
-    mse = {size: float(np.mean(v)) for size, v in errors.items()}
-    print(
-        f'{env_id} same-state frame MSE over {len(errors[224])} frames: '
-        f'224x224 {mse[224]:.4f}, 64x64 {mse[64]:.4f}'
-    )
-    assert mse[224] < FRAME_MSE[env_id]
+        errors += [mse(new[i], old.render()) for i, old in enumerate(olds)]
+    assert np.mean(errors) < FRAME_MSE[env_id]
     pool.close()
 
 
@@ -265,9 +245,7 @@ def test_resized_pixels_against_pil(env_id):
             for f in frames
         ]
     )
-    mse = _mse(infos['pixels'][:, 0], want)
-    print(f'{env_id} batched resize vs PIL at 64: {mse:.4f}')
-    assert mse < 1.0
+    assert mse(infos['pixels'][:, 0], want) < 1.0
     pool.close()
 
 
@@ -316,40 +294,22 @@ def _pusht_rows(episode, t):
     )
 
 
-class _Dataset:
-    """Episodes of 4 steps with the columns of a PushT or TwoRoom dataset."""
+def _dataset(env_id):
+    """Episodes with the columns of a PushT or TwoRoom dataset."""
+    if env_id == 'swm/PushT-v1':
 
-    def __init__(self, env_id):
-        self.env_id = env_id
-        if env_id == 'swm/PushT-v1':
-            self.column_names = ['pixels', 'state', 'proprio', 'action']
-        else:
-            self.column_names = ['pixels', 'pos_agent', 'action']
+        def row(e, t):
+            state = _pusht_rows(e, t)
+            return {'state': state, 'proprio': state[[0, 1, 5, 6]]}
 
-    def load_chunk(self, episodes, start, end):
-        import torch
+    else:
 
-        out = []
-        for e, s0, s1 in zip(episodes, start, end, strict=True):
-            steps = range(int(s0), int(s1))
-            n = len(steps)
-            row = {
-                'pixels': torch.zeros(n, 3, 16, 16, dtype=torch.uint8),
-                'action': np.zeros((n, 2), np.float32),
+        def row(e, t):
+            return {
+                'pos_agent': np.array([40.0 + 10 * e + t, 60.0], np.float32)
             }
-            if self.env_id == 'swm/PushT-v1':
-                state = np.stack([_pusht_rows(int(e), t) for t in steps])
-                row['state'] = state
-                row['proprio'] = np.concatenate(
-                    [state[:, :2], state[:, -2:]], 1
-                )
-            else:
-                row['pos_agent'] = np.array(
-                    [[40.0 + 10 * int(e) + t, 60.0] for t in steps],
-                    np.float32,
-                )
-            out.append(row)
-        return out
+
+    return FakeDataset(row)
 
 
 @pytest.mark.parametrize('env_id', sorted(CASES))
@@ -372,7 +332,7 @@ def test_dataset_evaluation_with_several_envs(env_id):
     world.reset = spy
     episodes = [2, 0, 1]
     results = world.evaluate(
-        dataset=_Dataset(env_id),
+        dataset=_dataset(env_id),
         episodes_idx=episodes,
         start_steps=[0, 1, 0],
         goal_offset=2,
