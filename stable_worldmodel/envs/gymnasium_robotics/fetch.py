@@ -1,18 +1,11 @@
-"""Deprecated: make the ``swm/Fetch*`` ids with ``gym.make`` or
-``swm.World``; they run on stable-envs.
+"""Deprecated: make the ``swm/Fetch*`` ids with ``gym.make``."""
 
-``FetchWrapper`` makes the same env as ``gym.make`` for one release and
-takes the arguments of the old class; ``env_id`` and ``flatten`` choose the
-task, the reward and the observation.
-"""
-
-from stable_worldmodel.envs.snv.env import deprecated_env, deprecated_module
+from stable_worldmodel.envs.snv import deprecated_env, deprecated_module
 from stable_worldmodel.envs.snv.fetch import DEFAULT_VARIATIONS
 
 deprecated_module(
-    'stable_worldmodel.envs.gymnasium_robotics',
-    "make the env with gym.make('swm/FetchPush-v3') or swm.World with a "
-    'swm/Fetch* id',
+    __name__,
+    "make the env with gym.make('swm/FetchPush-v3') or another swm/Fetch* id",
 )
 
 FetchWrapper = deprecated_env(
