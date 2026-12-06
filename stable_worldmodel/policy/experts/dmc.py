@@ -1,6 +1,7 @@
 import pickle
 
 import numpy as np
+from typing_extensions import deprecated
 
 from stable_worldmodel.policy import BasePolicy
 
@@ -37,7 +38,7 @@ class SB3Normalizer:
         return np.clip(norm_obs, -self.clip_obs, self.clip_obs)
 
 
-class DMCExpertPolicy(BasePolicy):
+class DMCExpert(BasePolicy):
     """SAC expert of a DM Control id, trained with Stable Baselines3.
 
     It reads the observation of every env from ``policy.state``, or from
@@ -68,7 +69,7 @@ class DMCExpertPolicy(BasePolicy):
             import stable_baselines3 as sb3
         except ImportError:
             raise ImportError(
-                'stable_baselines3 is required to use the ExpertPolicy. '
+                'stable_baselines3 is required to use DMCExpert. '
                 "Please install it via 'uv add stable-baselines3'."
             )
 
@@ -102,3 +103,8 @@ class DMCExpertPolicy(BasePolicy):
             noise = self.rng.normal(0, self.noise_std, size=actions.shape)
             actions = actions + noise
         return np.clip(actions, -1.0, 1.0).astype(np.float32)
+
+
+@deprecated('DMCExpertPolicy is deprecated; use DMCExpert')
+class DMCExpertPolicy(DMCExpert):
+    """Deprecated name of :class:`DMCExpert`."""

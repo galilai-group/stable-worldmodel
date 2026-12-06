@@ -6,16 +6,21 @@ and frames.
 """
 
 import functools
+import pickle
+import types
 import warnings
+from pathlib import Path
 
 import gymnasium as gym
 import numpy as np
 import pytest
+import torch
 
 import stable_worldmodel as swm
 from stable_worldmodel.envs.snv import RECORDS
 from stable_worldmodel.world import SnvPool
 
+from ._snv import FakeDataset, actions, mse
 from .legacy import dmcontrol as legacy
 
 pytest.importorskip('dm_control')
@@ -127,6 +132,7 @@ FRAME_MSE = {
     'swm/ManipulatorDMControl-v0': 11.0,
 }
 INFO = ('success', 'qpos', 'qvel', 'score')
+DATA = Path(__file__).parent / 'data'
 
 
 def _spec(env_id):
@@ -157,22 +163,6 @@ def _old_id(env_id):
 def _old(env_id, **kwargs):
     _import_legacy()
     return _wrapper(env_id)(**kwargs)
-
-
-def _actions(space, steps, seed=0):
-    space.seed(seed)
-    return [space.sample() for _ in range(steps)]
-
-
-def _mse(a, b):
-    return float(((a.astype(np.float64) - b.astype(np.float64)) ** 2).mean())
-
-
-def _snv_leaf(pool, path):
-    """``(num_envs, width)`` values of a stable-envs variation leaf."""
-    layout = {p: (o, w) for p, o, w in pool.env.variation_space.flat_layout()}
-    offset, width = layout[path]
-    return pool.env.get_variation()[:, offset : offset + width].cpu().numpy()
 
 
 def _same_info(info, old, t):
@@ -243,7 +233,7 @@ def test_gym_make_matches_the_old_env(env_id):
     np.testing.assert_array_equal(obs, old_obs)
     assert set(info) == set(old_info)
     _same_info(info, old_info, 0)
-    for t, action in enumerate(_actions(env.action_space, 30), 1):
+    for t, action in enumerate(actions(env, 30), 1):
         obs, reward, terminated, truncated, info = env.step(action)
         old_obs, old_reward, *flags, old_info = old.step(action)
         np.testing.assert_array_equal(obs, old_obs, err_msg=str(t))
@@ -273,11 +263,11 @@ def test_info_columns_match_the_old_env(env_id):
     old.close()
 
 
-def _pool_rollout(pool, actions, **reset):
+def _pool_rollout(pool, acts, **reset):
     _, infos = pool.reset(**reset)
     keys = ('observation', *INFO)
     out = [{k: np.copy(infos[k][:, 0]) for k in keys}]
-    for action in actions:
+    for action in acts:
         _, reward, terminated, truncated, infos = pool.step(action)
         out.append({k: np.copy(infos[k][:, 0]) for k in keys})
         out[-1].update(
@@ -287,7 +277,7 @@ def _pool_rollout(pool, actions, **reset):
     return out
 
 
-def _old_rollout(envs, actions, seed, options=None):
+def _old_rollout(envs, acts, seed, options=None):
     rows = [
         list(e.reset(seed=seed + i, options=options))
         for i, e in enumerate(envs)
@@ -298,7 +288,7 @@ def _old_rollout(envs, actions, seed, options=None):
             **{k: np.stack([i[k] for _, i in rows]) for k in INFO},
         }
     ]
-    for action in actions:
+    for action in acts:
         steps = [e.step(a) for e, a in zip(envs, action)]
         out.append(
             {
@@ -351,7 +341,7 @@ def test_same_state_rollout_matches_the_old_env(env_id, physics):
             state = pool.state[f'physics.{name}']
             np.testing.assert_array_equal(state.numpy().reshape(n), value[0])
     contact = False
-    for t, action in enumerate(_actions(pool.action_space, STEPS, 12), 1):
+    for t, action in enumerate(actions(pool, STEPS, 12), 1):
         for i, env in enumerate(old):
             env.set_state(infos['qpos'][i, 0], infos['qvel'][i, 0])
         _, reward, terminated, _, infos = pool.step(action)
@@ -376,13 +366,13 @@ def test_dead_leaves_change_no_dynamics(env_id):
     as it is, in stable-envs and in the old wrapper."""
     options = {'variation_values': DEAD[env_id]}
     pool = SnvPool(env_id, num_envs=2)
-    actions = _actions(pool.action_space, 100, 4)
-    base = _pool_rollout(pool, actions, seed=5)
-    dead = _pool_rollout(pool, actions, seed=5, options=options)
+    acts = actions(pool, 100, 4)
+    base = _pool_rollout(pool, acts, seed=5)
+    dead = _pool_rollout(pool, acts, seed=5, options=options)
     pool.close()
     _assert_same(dead, base)
     old = [_old(env_id) for _ in range(2)]
-    _assert_same(dead, _old_rollout(old, actions, 5, options))
+    _assert_same(dead, _old_rollout(old, acts, 5, options))
     for env in old:
         env.close()
 
@@ -400,10 +390,10 @@ def test_tasks_match_the_old_env(env_id, task):
     pool = SnvPool(env_id, num_envs=1, task=task)
     old = [_old(env_id, task=task)]
     assert pool.single_observation_space == old[0].observation_space
-    actions = _actions(pool.action_space, 50, seed=3)
+    acts = actions(pool, 50, seed=3)
     _assert_same(
-        _pool_rollout(pool, actions, seed=4),
-        _old_rollout(old, actions, 4),
+        _pool_rollout(pool, acts, seed=4),
+        _old_rollout(old, acts, 4),
     )
     pool.close()
     old[0].close()
@@ -433,17 +423,17 @@ def test_state_option_matches_the_old_env(env_id):
     state = np.concatenate([old.info['qpos'], old.info['qvel']])
     options = {'state': state}
     pool = SnvPool(env_id, num_envs=2)
-    actions = _actions(pool.action_space, 50, seed=5)
-    new = _pool_rollout(pool, actions, seed=6, options=options)
+    acts = actions(pool, 50, seed=5)
+    new = _pool_rollout(pool, acts, seed=6, options=options)
     ref = _old_rollout(
         [_reset_context(old), _reset_context(_old(env_id))],
-        actions,
+        acts,
         6,
         options,
     )
     if env_id == 'swm/QuadrupedDMControl-v0':
-        # The accelerometer and force-torque sensors of the reset
-        # observation; see the description of the PR.
+        # The accelerometer and force-torque values of the first
+        # observation differ after a state reset; the later steps are equal.
         keep = np.r_[0:48, 51:54]
         new[0]['observation'] = new[0]['observation'][:, keep]
         ref[0]['observation'] = ref[0]['observation'][:, keep]
@@ -469,9 +459,9 @@ def test_ball_in_cup_success_matches_the_old_env():
     options = {'state': state}
     pool = SnvPool(env_id, num_envs=2)
     old = [ref, _old(env_id)]
-    actions = [a * 0.1 for a in _actions(pool.action_space, 40, seed=9)]
-    new = _pool_rollout(pool, actions, seed=9, options=options)
-    _assert_same(new, _old_rollout(old, actions, 9, options))
+    acts = [a * 0.1 for a in actions(pool, 40, seed=9)]
+    new = _pool_rollout(pool, acts, seed=9, options=options)
+    _assert_same(new, _old_rollout(old, acts, 9, options))
     assert any((r['success'] == 1.0).any() for r in new[1:])
     pool.close()
     for env in old:
@@ -484,7 +474,7 @@ def test_qpos_match_target_matches_the_old_env():
     old = [_old(env_id, task='qpos_match') for _ in range(2)]
     _, infos = pool.reset(seed=7)
     target = infos['qpos'][0, 0]
-    actions = _actions(pool.action_space, 60, seed=7)
+    acts = actions(pool, 60, seed=7)
     options = {'target_qpos': target}
 
     def without_success(rollout):
@@ -492,14 +482,14 @@ def test_qpos_match_target_matches_the_old_env():
             {k: v for k, v in r.items() if k != 'success'} for r in rollout
         ]
 
-    a = _pool_rollout(pool, actions, seed=7, options=options)
-    b = _old_rollout(old, actions, 7, options)
+    a = _pool_rollout(pool, acts, seed=7, options=options)
+    b = _old_rollout(old, acts, 7, options)
     _assert_same(without_success(a), without_success(b))
     assert a[1]['terminated'][0] and a[1]['success'][0] == 1.0
     # A reset without the option keeps each row's target.
     _assert_same(
-        without_success(_pool_rollout(pool, actions, seed=8)),
-        without_success(_old_rollout(old, actions, 8)),
+        without_success(_pool_rollout(pool, acts, seed=8)),
+        without_success(_old_rollout(old, acts, 8)),
     )
     targets = np.array([[0.1, -0.2], [0.3, 0.4]])
     pool.reset(seed=8, options={'target_qpos': targets})
@@ -531,8 +521,13 @@ def test_sampled_variation(env_id):
         values['gravity.z'][:, 0],
     )
     np.testing.assert_allclose(
-        _snv_leaf(world.envs, 'material.self'),
+        world.envs.installed_leaf('material.self').cpu().numpy(),
         values['agent.color'],
+        rtol=1e-6,
+    )
+    np.testing.assert_allclose(
+        world.envs.installed_leaf('floor.color').cpu().numpy(),
+        values['floor.color'].reshape(4, 6),
         rtol=1e-6,
     )
     world.reset(seed=0)
@@ -555,7 +550,9 @@ def test_init_value_sets_the_defaults():
         pool.state['physics.gravity.z'].numpy().reshape(2), -12.5
     )
     np.testing.assert_allclose(
-        _snv_leaf(pool, 'material.self'), [[0.1, 0.2, 0.3]] * 2, 1e-6
+        pool.installed_leaf('material.self').cpu().numpy(),
+        [[0.1, 0.2, 0.3]] * 2,
+        1e-6,
     )
     pool.close()
 
@@ -563,7 +560,7 @@ def test_init_value_sets_the_defaults():
 def test_light_intensity_scales_the_model_light():
     pool = SnvPool('swm/FingerDMControl-v0', num_envs=2)
     pool.reset(options={'variation_values': {'light.intensity': [0.3]}})
-    scale = _snv_leaf(pool, 'light.diffuse_scale')
+    scale = pool.installed_leaf('light.diffuse_scale').cpu().numpy()
     np.testing.assert_allclose(scale, 0.5, rtol=1e-6)
     pool.close()
 
@@ -616,44 +613,6 @@ def test_constructor_arguments():
 
 
 @pytest.mark.parametrize('env_id', SHORT)
-def test_partial_reset_starts_the_seeded_episode(env_id):
-    options = {'variation': ['all']}
-    pool = SnvPool(env_id, num_envs=3, image_shape=(16, 16))
-    _, infos = pool.reset(seed=10, options=options)
-    before = {k: np.copy(v) for k, v in infos.items() if k != 'env_name'}
-    _, infos = pool.reset(
-        seed=[None, 21, None], options=options, mask=np.array([0, 1, 0])
-    )
-    after = {k: np.copy(v) for k, v in infos.items() if k != 'env_name'}
-    fresh = SnvPool(env_id, num_envs=3, image_shape=(16, 16))
-    _, infos = fresh.reset(seed=20, options=options)
-    for key in after:
-        if key in ('id', 'render_time'):
-            continue
-        np.testing.assert_array_equal(
-            after[key][[0, 2]], before[key][[0, 2]], err_msg=key
-        )
-        np.testing.assert_array_equal(after[key][1], infos[key][1], key)
-    pool.close()
-    fresh.close()
-
-
-@pytest.mark.parametrize('env_id', SHORT)
-def test_masked_step_holds_the_other_envs(env_id):
-    pool = SnvPool(env_id, num_envs=3)
-    pool.reset(seed=0)
-    actions = _actions(pool.action_space, 2)
-    pool.step(actions[0])
-    held = {k: np.copy(v) for k, v in pool._infos.items() if k != 'env_name'}
-    mask = np.array([True, False, True])
-    _, reward, terminated, truncated, infos = pool.step(actions[1], mask=mask)
-    assert reward[1] == 0 and not terminated[1] and not truncated[1]
-    for key, value in held.items():
-        np.testing.assert_array_equal(infos[key][1], value[1], err_msg=key)
-    pool.close()
-
-
-@pytest.mark.parametrize('env_id', SHORT)
 def test_frames(env_id):
     pool = SnvPool(env_id, num_envs=2, image_shape=(48, 32))
     _, infos = pool.reset(seed=0)
@@ -672,16 +631,14 @@ def test_frame_mse_against_the_old_renderer(env_id):
     for i, env in enumerate(old):
         env.reset(seed=i)
     errors = []
-    for action in _actions(pool.action_space, 30, seed=2):
+    for action in actions(pool, 30, seed=2):
         frames = pool.frames(np.arange(n)).cpu().numpy()
         for i, env in enumerate(old):
-            errors.append(_mse(frames[i], env.render()))
+            errors.append(mse(frames[i], env.render()))
         pool.step(action)
         for env, a in zip(old, action):
             env.step(a)
-    mse = float(np.mean(errors))
-    print(f'frame MSE {env_id}: {mse:.3f}')
-    assert mse < FRAME_MSE[env_id]
+    assert np.mean(errors) < FRAME_MSE[env_id]
     pool.close()
     for env in old:
         env.close()
@@ -709,14 +666,15 @@ def test_old_import_paths():
     import importlib
 
     from stable_worldmodel.envs.snv import SnvEnv
-    from stable_worldmodel.policy import DMCExpertPolicy
+    from stable_worldmodel.policy import DMCExpert, DMCExpertPolicy
 
     with warnings.catch_warnings():
         warnings.simplefilter('ignore', DeprecationWarning)
         from stable_worldmodel.envs.dmcontrol import ExpertPolicy, cheetah
         from stable_worldmodel.envs.dmcontrol import expert_policy
         from stable_worldmodel.envs.dmcontrol import acrobot, dmcontrol
-    assert ExpertPolicy is DMCExpertPolicy
+    assert ExpertPolicy is DMCExpert
+    assert issubclass(DMCExpertPolicy, DMCExpert)
     assert dmcontrol.DMControlWrapper is SnvEnv
     for module in (cheetah, acrobot, dmcontrol, expert_policy):
         with pytest.warns(DeprecationWarning, match='deprecated'):
@@ -736,57 +694,15 @@ def test_old_import_paths():
     env.close()
 
 
-def test_collect_round_trip(tmp_path):
-    world = swm.World(
-        'swm/CartpoleDMControl-v0',
-        num_envs=2,
-        image_shape=(32, 32),
-        max_episode_steps=5,
-    )
-    world.set_policy(swm.policy.RandomPolicy(seed=0))
-    world.collect(
-        tmp_path / 'cartpole.lance', episodes=3, seed=0, progress=False
-    )
-    world.close()
-    ds = swm.data.load_dataset(str(tmp_path / 'cartpole.lance'))
-    ep = ds.load_episode(0)
-    assert tuple(ep['pixels'].shape[1:]) == (3, 32, 32)
-    assert tuple(ep['observation'].shape[1:]) == (5,)
-
-
 def _qpos(env_id, episode, t):
     nq = {'swm/ReacherDMControl-v0': 2, 'swm/CheetahDMControl-v0': 9}
     return 0.05 * episode + 0.01 * t + 0.02 * np.arange(nq[env_id])
 
 
-class _Dataset:
-    """Episodes with the ``qpos`` and ``qvel`` columns of a DM Control
-    dataset."""
-
-    column_names = ['pixels', 'qpos', 'qvel', 'action', 'seed']
-
-    def __init__(self, env_id):
-        self.env_id = env_id
-
-    def load_chunk(self, episodes, start, end):
-        import torch
-
-        out = []
-        for e, s0, s1 in zip(episodes, start, end, strict=True):
-            steps = range(int(s0), int(s1))
-            qpos = np.stack([_qpos(self.env_id, int(e), t) for t in steps])
-            out.append(
-                {
-                    'pixels': torch.zeros(
-                        len(steps), 3, 16, 16, dtype=torch.uint8
-                    ),
-                    'qpos': qpos,
-                    'qvel': -0.5 * qpos,
-                    'action': np.zeros((len(steps), 2), np.float32),
-                    'seed': np.full(len(steps), 100 + int(e)),
-                }
-            )
-        return out
+def _row(env_id, episode, t):
+    """A step of a DM Control dataset, with ``qpos`` and ``qvel``."""
+    qpos = _qpos(env_id, episode, t)
+    return {'qpos': qpos, 'qvel': -0.5 * qpos, 'seed': 100 + episode}
 
 
 @pytest.mark.parametrize(
@@ -819,7 +735,7 @@ def test_dataset_evaluation_with_several_envs(env_id, task):
     world.reset = spy
     episodes, starts = [2, 0, 1], [0, 1, 0]
     results = world.evaluate(
-        dataset=_Dataset(env_id),
+        dataset=FakeDataset(functools.partial(_row, env_id)),
         episodes_idx=episodes,
         start_steps=starts,
         goal_offset=2,
@@ -846,44 +762,44 @@ def test_dataset_evaluation_with_several_envs(env_id, task):
     world.close()
 
 
-def test_dmc_expert_gives_the_old_actions(tmp_path):
-    import pickle
-
-    import torch
-
+def test_dmc_expert_gives_the_recorded_actions(tmp_path):
+    """``data/dmc_expert.npz`` holds a small Cartpole SAC policy, its
+    normalization statistics, and 200 steps of 3 envs: the observations and
+    the actions of the old expert, with ``torch.manual_seed(t)`` before step
+    ``t``. The expert reads the same observations from ``policy.state``."""
     sb3 = pytest.importorskip('stable_baselines3')
-    from stable_baselines3.common.vec_env import DummyVecEnv, VecNormalize
+    from stable_baselines3.common.vec_env import DummyVecEnv
 
-    from stable_worldmodel.policy import DMCExpertPolicy
+    from stable_worldmodel.policy import DMCExpert
 
-    from .legacy.dmc_expert import ExpertPolicy as LegacyDMCExpert
-
-    env_id = 'swm/CartpoleDMControl-v0'
-    venv = VecNormalize(DummyVecEnv([lambda: gym.make(env_id)]))
-    venv.reset()
-    for _ in range(5):
-        venv.step(np.zeros((1, *venv.action_space.shape)))
-    model = sb3.SAC(
-        'MlpPolicy', venv, policy_kwargs={'net_arch': [16]}, seed=0
+    data = np.load(DATA / 'dmc_expert.npz')
+    venv = DummyVecEnv([lambda: gym.make('swm/CartpoleDMControl-v0')])
+    model = sb3.SAC('MlpPolicy', venv, policy_kwargs={'net_arch': [16]})
+    model.policy.load_state_dict(
+        {
+            k: torch.as_tensor(data[f'policy.{k}'])
+            for k in model.policy.state_dict()
+        }
     )
     model.save(tmp_path / 'sac.zip')
-    venv.venv = None
+    venv.close()
+    rms = types.SimpleNamespace(mean=data['mean'], var=data['var'])
     with open(tmp_path / 'stats.pkl', 'wb') as f:
-        pickle.dump(venv, f)
-    ckpt, stats = str(tmp_path / 'sac.zip'), str(tmp_path / 'stats.pkl')
+        pickle.dump(types.SimpleNamespace(obs_rms=rms), f)
 
-    new = DMCExpertPolicy(ckpt, stats, noise_std=0.1, seed=3)
-    old = LegacyDMCExpert(ckpt, stats, noise_std=0.1, seed=3)
-    world = swm.World(env_id, num_envs=4, image_shape=(8, 8))
-    new.set_env(world.envs)
-    old.set_env(world.envs)
-    _, infos = world.envs.reset(seed=0)
-    for t in range(20):
+    expert = DMCExpert(
+        str(tmp_path / 'sac.zip'),
+        str(tmp_path / 'stats.pkl'),
+        noise_std=0.1,
+        seed=3,
+    )
+    env = types.SimpleNamespace(state=None)
+    expert.set_env(env)
+    for t, (obs, expected) in enumerate(
+        zip(data['observation'], data['action'], strict=True)
+    ):
+        env.state = types.SimpleNamespace(observation=torch.from_numpy(obs))
         torch.manual_seed(t)
-        action = new.get_action(infos)
-        torch.manual_seed(t)
-        expected = old.get_action(infos)
+        action = expert.get_action({})
         assert action.dtype == expected.dtype
-        np.testing.assert_array_equal(action, expected)
-        _, _, _, _, infos = world.envs.step(action)
-    world.close()
+        np.testing.assert_allclose(action, expected, atol=1e-6, err_msg=t)

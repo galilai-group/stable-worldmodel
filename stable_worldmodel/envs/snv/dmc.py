@@ -10,9 +10,9 @@ stable-envs step output, and after a reset from ``source_info``.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+import copy
+from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
-from typing import Any
 
 import gymnasium as gym
 import numpy as np
@@ -25,52 +25,11 @@ from stable_worldmodel.envs.snv.core import (
     Record,
     SwmHeld,
     VariationMap,
+    flat_cat,
     per_row,
+    refused,
+    swm_box,
 )
-
-
-@dataclass(frozen=True)
-class Held:
-    """One SWM leaf of a DM Control id; it builds a fresh space per pool.
-
-    Attributes:
-        init: Default value.
-        low: Lower bound of a Box leaf.
-        high: Upper bound of a Box leaf.
-        shape: Shape of a Box leaf.
-        dtype: dtype of a Box leaf.
-        n: Number of values of a Discrete leaf, or None for a Box leaf.
-        path: stable-envs leaf that takes the value, or None if the leaf
-            changes nothing.
-        to_snv: Map from SWM values to the values of ``path``.
-    """
-
-    init: Any
-    low: Any = 0.0
-    high: Any = 1.0
-    shape: tuple[int, ...] = (1,)
-    dtype: Any = np.float32
-    n: int | None = None
-    path: str | None = None
-    to_snv: Callable | None = None
-
-    def leaf(self, dead: bool = False) -> Leaf:
-        from stable_worldmodel import spaces as swm_spaces
-
-        if self.n is not None:
-            space = swm_spaces.Discrete(self.n, init_value=int(self.init))
-        else:
-            init = np.asarray(self.init, self.dtype).reshape(self.shape)
-            space = swm_spaces.Box(
-                low=self.low,
-                high=self.high,
-                shape=self.shape,
-                dtype=self.dtype,
-                init_value=init,
-            )
-        if dead or self.path is None:
-            return Leaf(space=space)
-        return Leaf(space=space, path=self.path, to_snv=self.to_snv)
 
 
 @dataclass(frozen=True)
@@ -80,7 +39,8 @@ class DMCSpec:
     Attributes:
         keys: dm_control observation keys, in the order of the flat
             observation.
-        leaves: ``{SWM leaf: Held}``, the variation space of the old wrapper.
+        leaves: ``{SWM leaf: Leaf}``, the variation space of the old
+            wrapper.
         info: Task info keys of the old wrapper.
         tasks: ``{task: stable-envs class}``; empty for an id without the
             ``task`` argument.
@@ -90,7 +50,7 @@ class DMCSpec:
     """
 
     keys: tuple[str, ...]
-    leaves: Mapping[str, Held]
+    leaves: Mapping[str, Leaf]
     info: tuple[str, ...] = ()
     tasks: Mapping[str, str] = field(default_factory=dict)
     task_keys: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
@@ -107,25 +67,33 @@ class DMCAdapter(Adapter):
     concatenated; one row or one row per env) becomes the stable-envs
     ``qpos`` and ``qvel`` options. ``target_qpos`` sets the target of the
     Reacher ``qpos_match`` task; an env that resets without it keeps its
-    target, as the old task did. ``state.observation`` is the
-    ``observation`` column of every env.
+    target. ``state.observation`` is the ``observation`` column of every
+    env.
     """
 
     spec: DMCSpec
     dataset_callables = frozenset({'set_state', 'set_target_qpos'})
+    legacy = {
+        'set_target_qpos': refused(
+            'set_target_qpos', 'reset with the target_qpos option instead'
+        )
+    }
 
     def __init__(self, record: Record):
         self.cls = record.cls
         super().__init__(record)
 
     def make_variation(self) -> VariationMap:
+        """The SWM leaves, each with a new space; a leaf that changes
+        nothing in the class has no ``path``."""
         dead = set(self.spec.dead.get(self.cls, ()))
-        return SwmHeld(
-            {
-                name: held.leaf(dead=name in dead)
-                for name, held in self.spec.leaves.items()
-            }
-        )
+        leaves = {}
+        for name, leaf in self.spec.leaves.items():
+            leaf = replace(leaf, space=copy.deepcopy(leaf.space))
+            if name in dead:
+                leaf = Leaf(space=leaf.space)
+            leaves[name] = leaf
+        return SwmHeld(leaves)
 
     def configure(self, kwargs) -> Config:
         kwargs = dict(kwargs)
@@ -150,7 +118,9 @@ class DMCAdapter(Adapter):
         size = _SIZES.get(cls)
         record = self.record
         if size is not None:
-            record = replace(record, observation_space=_box(size))
+            record = replace(
+                record, observation_space=_observation_space(size)
+            )
         return replace(config, cls=cls, record=record)
 
     def bind(self, pool) -> None:
@@ -204,9 +174,7 @@ class DMCAdapter(Adapter):
         if out is None:
             info = source()
             keys = self.spec.task_keys.get(self.cls, self.spec.keys)
-            observation = torch.cat(
-                [info[k].reshape(n, -1) for k in keys], dim=1
-            )
+            observation = flat_cat(*(info[k] for k in keys))
             values = task = info
         else:
             observation = out['observation']
@@ -255,66 +223,76 @@ class DMCAdapter(Adapter):
         return options
 
 
-def _box(size: int) -> gym.spaces.Box:
+def _observation_space(size: int) -> gym.spaces.Box:
     return gym.spaces.Box(
         low=-np.inf, high=np.inf, shape=(size,), dtype=np.float32
     )
 
 
-def _color(init, path=None) -> Held:
-    return Held(init=init, shape=(3,), dtype=np.float64, path=path)
+def _value(
+    init,
+    low=0.0,
+    high=1.0,
+    shape=(1,),
+    dtype=np.float32,
+    path=None,
+    to_snv=None,
+) -> Leaf:
+    """A Box leaf."""
+    init = np.reshape(init, shape)
+    return Leaf(
+        space=swm_box(low, high, init, shape, dtype), path=path, to_snv=to_snv
+    )
 
 
-def _density(path=None) -> Held:
-    return Held(init=1000.0, low=500.0, high=1500.0, path=path)
+def _choice(init: int, n: int = 2, path=None) -> Leaf:
+    """A Discrete leaf."""
+    from stable_worldmodel import spaces as swm_spaces
+
+    return Leaf(space=swm_spaces.Discrete(n, init_value=init), path=path)
 
 
-def _flat(value):
-    """``(..., 2, 3)`` floor colours as the 6 values of the stable-envs
-    leaf."""
-    value = np.asarray(value)
-    return value.reshape(*value.shape[:-2], -1)
+def _color(init, path=None) -> Leaf:
+    return _value(init, shape=(3,), dtype=np.float64, path=path)
+
+
+def _density(path=None) -> Leaf:
+    return _value(1000.0, low=500.0, high=1500.0, path=path)
 
 
 _GRAVITY = {
-    'gravity.x': Held(
-        init=0.0, low=-5.0, high=5.0, dtype=np.float64, path='gravity.x'
-    ),
-    'gravity.y': Held(
-        init=0.0, low=-5.0, high=5.0, dtype=np.float64, path='gravity.y'
-    ),
-    'gravity.z': Held(
-        init=-9.81, low=-20.0, high=0.0, dtype=np.float64, path='gravity.z'
-    ),
+    'gravity.x': _value(0.0, -5.0, 5.0, dtype=np.float64, path='gravity.x'),
+    'gravity.y': _value(0.0, -5.0, 5.0, dtype=np.float64, path='gravity.y'),
+    'gravity.z': _value(-9.81, -20.0, 0.0, dtype=np.float64, path='gravity.z'),
 }
-_FLOOR_COLOR = Held(
-    init=[[0.1, 0.2, 0.3], [0.2, 0.3, 0.4]],
+# The pool reshapes the value to the 6 values of the stable-envs leaf.
+_FLOOR_COLOR = _value(
+    [[0.1, 0.2, 0.3], [0.2, 0.3, 0.4]],
     shape=(2, 3),
     dtype=np.float64,
     path='floor.color',
-    to_snv=_flat,
 )
-_FRICTION = Held(init=1.0, path='floor.friction')
-_LOCKED = Held(init=1, n=2)
+_FRICTION = _value(1.0, path='floor.friction')
+_LOCKED = _choice(1)
 _AGENT = _color([0.7, 0.5, 0.3], 'material.self')
 
 
-def _light(base: float) -> Held:
+def _light(base: float) -> Leaf:
     """``light.intensity``, an absolute diffuse; stable-envs scales the
     model's own diffuse ``base``."""
-    return Held(
-        init=0.7,
+    return _value(
+        0.7,
         dtype=np.float64,
         path='light.diffuse_scale',
         to_snv=lambda value: np.asarray(value) / base,
     )
 
 
-def _target(color=None, shape=None, visibility=None) -> dict[str, Held]:
+def _target(color=None, shape=None, visibility=None) -> dict[str, Leaf]:
     return {
-        'rendering.render_target': Held(init=0, n=2, path=visibility),
+        'rendering.render_target': _choice(0, path=visibility),
         'target.color': _color([0.6, 0.3, 0.3], color),
-        'target.shape': Held(init=1, n=2, path=shape),
+        'target.shape': _choice(1, path=shape),
     }
 
 
@@ -354,7 +332,7 @@ def _record(cls, env_name, size, spec: DMCSpec) -> Record:
     return Record(
         cls=cls,
         env_name=env_name,
-        observation_space=_box(size),
+        observation_space=_observation_space(size),
         observation=('observation',),
         info=info,
         action_dtype=np.float64,
@@ -377,7 +355,7 @@ RECORDS: dict[str, Record] = {
                 **_GRAVITY,
                 'floor.color': _FLOOR_COLOR,
                 'target.color': _color([0.6, 0.3, 0.3]),
-                'target.shape': Held(init=1, n=2),
+                'target.shape': _choice(1),
                 'light.intensity': _light(0.7),
             },
         ),
@@ -392,7 +370,7 @@ RECORDS: dict[str, Record] = {
                 'agent.color': _AGENT,
                 'agent.pole_density': _density(),
                 'agent.mass_density': _density(),
-                'agent.mass_shape': Held(init=1, n=2),
+                'agent.mass_shape': _choice(1),
                 **_GRAVITY,
                 'floor.color': _FLOOR_COLOR,
                 'light.intensity': _light(0.7),
@@ -407,11 +385,11 @@ RECORDS: dict[str, Record] = {
             keys=('position', 'velocity'),
             leaves={
                 'agent.color': _AGENT,
-                'agent.cart_mass': Held(
-                    init=1.0, low=0.5, high=1.5, path='agent.cart_mass'
+                'agent.cart_mass': _value(
+                    1.0, 0.5, 1.5, path='agent.cart_mass'
                 ),
                 'agent.pole_density': _density(),
-                'agent.cart_shape': Held(init=1, n=2),
+                'agent.cart_shape': _choice(1),
                 **_GRAVITY,
                 'floor.color': _FLOOR_COLOR,
                 'light.intensity': _light(0.7),
@@ -500,10 +478,10 @@ RECORDS: dict[str, Record] = {
                 'left_foot_density',
                 'right_knee_locked',
                 floor={
-                    'floor.rotation_y': Held(
-                        init=0.0,
-                        low=-10.0,
-                        high=10.0,
+                    'floor.rotation_y': _value(
+                        0.0,
+                        -10.0,
+                        10.0,
                         dtype=np.float64,
                         path='floor.rotation_y',
                     )
@@ -581,9 +559,7 @@ RECORDS: dict[str, Record] = {
                 'agent.density': _density('agent.density'),
                 'ball.color': _color([0.7, 0.5, 0.3]),
                 'ball.density': _density('ball.density'),
-                'ball.size': Held(
-                    init=0.025, low=0.01, high=0.05, path='ball.size'
-                ),
+                'ball.size': _value(0.025, 0.01, 0.05, path='ball.size'),
                 **_GRAVITY,
                 'floor.color': _FLOOR_COLOR,
                 'light.intensity': _light(0.6),
@@ -611,7 +587,7 @@ RECORDS: dict[str, Record] = {
                 'light.intensity': _light(0.6),
                 'spinner.color': _color([0.7, 0.5, 0.3], 'spinner.color'),
                 'spinner.density': _density('spinner.density'),
-                'spinner.friction': Held(init=0.1, path='spinner.friction'),
+                'spinner.friction': _value(0.1, path='spinner.friction'),
                 **_target(
                     'material.target', 'target.shape', 'visibility.target'
                 ),
@@ -661,4 +637,4 @@ RECORDS: dict[str, Record] = {
 }
 """``swm/*DMControl-v0`` id -> record."""
 
-__all__ = ['RECORDS', 'DMCAdapter', 'DMCSpec', 'Held']
+__all__ = ['RECORDS', 'DMCAdapter', 'DMCSpec']

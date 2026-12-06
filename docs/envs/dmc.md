@@ -20,7 +20,7 @@ world = swm.World('swm/CheetahDMControl-v0', num_envs=4)
 world = swm.World('swm/CheetahDMControl-v0', num_envs=4, task='run-backward')
 ```
 
-These environments run on [stable-envs](https://github.com/galilai-group/stable-envs), which keeps dm_control's physics, rewards, observations and resets and steps all the envs of a `World` as one batch. Install them with the `dmc` extra (`pip install 'stable-worldmodel[dmc]'`). This extra uses MuJoCo 3.17 and does not install together with the `env` and `fetch` extras. Physics runs on the CPU by default; pass `device='cuda'` to keep the state and the frames on the GPU. Frames are drawn at 224x224 and resized to `image_shape`.
+These environments run on [stable-envs](https://github.com/galilai-group/stable-envs), which keeps dm_control's physics, rewards, observations and resets. stable-envs steps all the envs of a `World` as one batch. Install them with the `dmc` extra (`pip install 'stable-worldmodel[dmc]'`). This extra uses MuJoCo 3.17 and does not install together with the `env` and `fetch` extras. Physics runs on the CPU by default; pass `device='cuda'` to keep the state and the frames on the GPU. Frames are drawn at 224x224 and resized to `image_shape`.
 
 The info dict has the flat `observation`, `qpos`, `qvel`, `score` (the summed reward divided by 1000), `success` (NaN for tasks without a success condition) and the task values that some environments add, for example `speed` and `torso_height` for Cheetah. Policies can read the same values for all envs at once from `policy.state` (for example `policy.state.observation`).
 
@@ -623,7 +623,7 @@ import os
 os.environ['MUJOCO_GL'] = 'egl'
 
 import stable_worldmodel as swm
-from stable_worldmodel.policy import DMCExpertPolicy
+from stable_worldmodel.policy import DMCExpert
 
 world = swm.World(
     'swm/CheetahDMControl-v0',
@@ -632,7 +632,7 @@ world = swm.World(
     max_episode_steps=500,
 )
 world.set_policy(
-    DMCExpertPolicy(
+    DMCExpert(
         ckpt_path='path/to/dmc/cheetah/expert_policy.zip',
         vec_normalize_path='path/to/dmc/cheetah/vec_normalize.pkl',
         device='cuda',
@@ -644,12 +644,12 @@ world.evaluate(episodes=4, seed=0, video='./')
 
 ### API Reference
 
-`stable_worldmodel.envs.dmcontrol.ExpertPolicy` is the same class.
+`stable_worldmodel.envs.dmcontrol.ExpertPolicy` is the same class. The old name `DMCExpertPolicy` is deprecated.
 
-::: stable_worldmodel.policy.DMCExpertPolicy
+::: stable_worldmodel.policy.DMCExpert
     options:
         heading_level: 4
         members: false
         show_source: false
 
-::: stable_worldmodel.policy.DMCExpertPolicy.get_action
+::: stable_worldmodel.policy.DMCExpert.get_action

@@ -3,7 +3,7 @@ import os
 os.environ['MUJOCO_GL'] = 'egl'
 
 import stable_worldmodel as swm
-from stable_worldmodel.policy import DMCExpertPolicy
+from stable_worldmodel.policy import DMCExpert
 
 world = swm.World(
     'swm/CheetahDMControl-v0',
@@ -12,7 +12,7 @@ world = swm.World(
     max_episode_steps=500,
 )
 world.set_policy(
-    DMCExpertPolicy(
+    DMCExpert(
         ckpt_path='path/to/dmc/cheetah/expert_policy.zip',
         vec_normalize_path='path/to/dmc/cheetah/vec_normalize.pkl',
         device='cuda',
