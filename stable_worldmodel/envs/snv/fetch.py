@@ -56,10 +56,7 @@ class FetchAdapter(Adapter):
 
     The variation leaves have the SWM names, bounds and defaults. A reset
     without the ``variation`` option draws :data:`DEFAULT_VARIATIONS`.
-    The start leaves read back the State fields of the reset, the colour
-    leaves the stable-envs leaves, ``background.color`` the sky colour and
-    ``light.intensity`` the diffuse light. Reach has no object, so SWM draws
-    its ``object.color``.
+    Reach has no object, so SWM draws its ``object.color``.
 
     The ``object_qpos`` reset option, ``(7,)`` or ``(num_envs, 7)``, puts the
     object at a position and quaternion ``(w, x, y, z)``, and ``goal_state``,
@@ -72,9 +69,6 @@ class FetchAdapter(Adapter):
     goal relabelling (HER); ``env.unwrapped`` of a ``gym.make`` env and
     ``pool.envs[i].unwrapped`` have it. The step info of a ``gym.make`` env
     has ``is_success``, as Gymnasium-Robotics gives it.
-
-    The step columns come from the stable-envs step outputs; the reset
-    columns come from ``env.source_info``.
     """
 
     exposed = ('compute_reward',)
@@ -104,8 +98,6 @@ class FetchAdapter(Adapter):
         )
 
     def compute_reward(self, achieved_goal, desired_goal, info=None):
-        """The Gymnasium-Robotics reward of ``achieved_goal`` and
-        ``desired_goal``, from stable-envs' Fetch ``compute_reward``."""
         return self.pool.env.compute_reward(achieved_goal, desired_goal, info)
 
     @property

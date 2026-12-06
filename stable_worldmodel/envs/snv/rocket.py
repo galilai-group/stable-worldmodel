@@ -22,15 +22,13 @@ SIMULATOR_ARGS = (
 class RocketAdapter(Adapter):
     """SWM rocket landing settings on stable-envs.
 
-    ``sparse_reward``, ``ceiling``, ``max_displacement``,
-    ``max_duration_seconds`` and ``agent_hz`` go into stable-envs'
-    ``simulator_config``, which applies them as PyFlyt does.
+    The :data:`SIMULATOR_ARGS` arguments go into ``simulator_config``.
     ``render_resolution`` ``(n, n)`` sets the frame size. stable-envs has
     only the quaternion observation, so ``angle_representation`` must be
     ``'quaternion'``. The ``randomize_drop`` and ``accelerate_drop`` reset
-    options pass to stable-envs as they are. The info columns are the keys
-    of ``env.source_info``: the observation and the ``out_of_bounds``,
-    ``fatal_collision`` and ``env_complete`` flags.
+    options pass to stable-envs as they are. The info columns are the
+    observation and the ``out_of_bounds``, ``fatal_collision`` and
+    ``env_complete`` flags.
     """
 
     source_columns = True

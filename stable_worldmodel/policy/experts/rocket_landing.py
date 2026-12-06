@@ -546,7 +546,7 @@ class RocketLandingExpert(BasePolicy):
     """Expert policy for swm/PFRocketLanding-v0.
 
     It reads the observation of every env from ``policy.state`` and runs one
-    controller per env. ``reset`` resets the controllers.
+    controller per env.
 
     Args:
         controller_params: Gains and limits of the controllers.
@@ -564,14 +564,10 @@ class RocketLandingExpert(BasePolicy):
             params=self._controller_params, angle_representation='quaternion'
         )
 
-    def _ensure_controller_count(self, count: int) -> None:
-        if count <= 0:
-            raise ValueError('Controller count must be positive.')
-        if len(self.controllers) < count:
-            for _ in range(count - len(self.controllers)):
-                self.controllers.append(self._make_controller())
-        elif len(self.controllers) > count:
-            self.controllers = self.controllers[:count]
+    def _set_controller_count(self, count: int) -> None:
+        del self.controllers[count:]
+        while len(self.controllers) < count:
+            self.controllers.append(self._make_controller())
 
     def get_action(self, info_dict, **kwargs):
         """Actions of every env.
@@ -582,7 +578,7 @@ class RocketLandingExpert(BasePolicy):
             (``gym.make``), one ``(7,)`` action.
         """
         obs = self.state.observation.detach().cpu().numpy()
-        self._ensure_controller_count(obs.shape[0])
+        self._set_controller_count(obs.shape[0])
         actions = []
         for controller, row in zip(self.controllers, obs):
             action = controller.compute_control(

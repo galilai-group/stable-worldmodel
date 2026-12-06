@@ -178,10 +178,6 @@ register(
     entry_point=f'{_GYM_CONTROL}.pendulum:PendulumWrapper',
 )
 
-# Fetch tasks of Gymnasium-Robotics: sparse reward with a flat observation,
-# dense reward with a flat observation, and sparse reward with the dict
-# observation (observation/achieved_goal/desired_goal) that goal-conditioned
-# algorithms such as SB3's HerReplayBuffer need.
 for _task in ('Reach', 'Push', 'Slide', 'PickAndPlace'):
     for _kind in ('', 'Dense', 'Dict'):
         _swm_id = f'swm/Fetch{_task}{_kind}-v3'
