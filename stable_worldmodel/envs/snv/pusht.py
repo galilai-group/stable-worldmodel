@@ -16,6 +16,7 @@ from stable_worldmodel.envs.snv.core import (
     Native,
     Record,
     VariationMap,
+    refused,
 )
 
 _WS = 512
@@ -46,8 +47,8 @@ class PushTAdapter(Adapter):
     """SWM PushT settings on stable-envs.
 
     ``resolution`` sets the frame size. ``render_action``, ``with_target``,
-    ``block_cog`` and ``damping`` pass as they are: stable-envs applies them
-    as the SWM env did (``damping`` None or 0 keeps Pymunk's damping at 0).
+    ``block_cog`` and ``damping`` pass to stable-envs as they are
+    (``damping`` None or 0 keeps Pymunk's damping at 0).
     ``relative=False`` makes an action the target position of the agent in
     pixels; the action space is then ``[0, 512]``, as in Diffusion Policy.
     ``init_value`` sets the defaults of the variation leaves, which have
@@ -57,6 +58,10 @@ class PushTAdapter(Adapter):
 
     source_columns = True
     dataset_callables = frozenset({'_set_state', '_set_goal_state'})
+    legacy = {
+        '_set_state': refused('_set_state'),
+        '_set_goal_state': refused('_set_goal_state'),
+    }
 
     def make_variation(self) -> VariationMap:
         return Native(default=DEFAULT_VARIATIONS)
