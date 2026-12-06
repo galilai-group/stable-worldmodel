@@ -55,7 +55,7 @@ jobs:
 
   mujoco-317:
     # The dmc and ogbench extras pin MuJoCo 3.17, which env and fetch do not
-    # take. Each family adds its test files to the pytest command below.
+    # take.
     runs-on: ubuntu-latest
     env:
       MUJOCO_GL: osmesa

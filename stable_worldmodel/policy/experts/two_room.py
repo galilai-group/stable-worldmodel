@@ -1,9 +1,10 @@
 import numpy as np
 
-from stable_worldmodel.policy import BasePolicy
+from stable_worldmodel.envs.snv.nav import two_room_doors
+from stable_worldmodel.policy.experts.base import SeededPolicy
 
 
-class TwoRoomExpert(BasePolicy):
+class TwoRoomExpert(SeededPolicy):
     """Expert policy for TwoRoom.
 
     If the target is in the other room, the agent goes to the center of the
@@ -38,15 +39,6 @@ class TwoRoomExpert(BasePolicy):
         self.door_reach_tol = door_reach_tol
         self.set_seed(seed)
 
-    def set_seed(self, seed: int | None) -> None:
-        """Set the random seed for action noise.
-
-        Args:
-            seed: The seed value.
-        """
-        self.seed = seed
-        self.rng = np.random.default_rng(seed)
-
     def get_action(self, info_dict, **kwargs):
         s = self.state
         agent = s.agent.position.cpu().numpy().astype(np.float32)
@@ -59,19 +51,15 @@ class TwoRoomExpert(BasePolicy):
             goal[rows, across] > wall
         )
 
-        along = s.door.position.cpu().numpy().astype(np.float32)
+        doors = two_room_doors(s).cpu().numpy()
         size = s.door.size.cpu().numpy().astype(np.float64)
         radius = s.agent.radius.cpu().numpy().reshape(-1, 1)
         count = s.door.number.cpu().numpy().reshape(-1, 1)
-        slots = np.arange(along.shape[1])
+        slots = np.arange(doors.shape[1])
         fits = (slots < count) & (
             size >= self.door_fit_margin * radius.astype(np.float64)
         )
-        on_wall = np.full_like(along, wall)
         v = vertical[:, None]
-        doors = np.stack(
-            (np.where(v, on_wall, along), np.where(v, along, on_wall)), -1
-        )
         dist = np.linalg.norm(doors - agent[:, None], axis=-1)
         dist = np.where(fits, dist, np.inf)
         best = doors[rows, dist.argmin(1)]
@@ -93,8 +81,5 @@ class TwoRoomExpert(BasePolicy):
         norm = np.linalg.norm(direction, axis=-1, keepdims=True)
         safe = np.where(norm > 1e-8, norm, 1)
         actions = np.where(norm > 1e-8, direction / safe, 0).astype(np.float32)
-        if self.action_noise > 0:
-            actions = actions + self.rng.normal(
-                0.0, self.action_noise, size=actions.shape
-            ).astype(np.float32)
+        actions = self._noisy(actions, self.action_noise)
         return np.clip(actions, -1.0, 1.0).astype(np.float32)

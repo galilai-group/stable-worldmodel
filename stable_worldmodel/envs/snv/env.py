@@ -13,11 +13,11 @@ from stable_worldmodel.envs.snv.core import _walk
 
 
 def _info_value(value):
-    """An info value as the SWM envs gave it: a Python scalar for a 0-d
-    number, a string, or an array."""
-    if isinstance(value, str | np.str_):
-        return value
-    if not isinstance(value, np.ndarray | np.generic):
+    """An info value in the format of the SWM envs: a Python scalar for a
+    0-d number, a string, or an array."""
+    if isinstance(value, str) or not isinstance(
+        value, np.ndarray | np.generic
+    ):
         return value
     if value.ndim:
         return value.copy()

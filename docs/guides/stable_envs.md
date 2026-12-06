@@ -41,7 +41,7 @@ Some `swm/*` ids run on one batched [stable-envs](https://github.com/galilai-gro
 
 4. Add the module's `RECORDS` to `RECORDS` in `stable_worldmodel/envs/snv/__init__.py`.
 5. Register the id in `stable_worldmodel/envs/__init__.py` with the entry point `stable_worldmodel.envs.snv:SnvEnv` and `kwargs={'env_name': '<id>'}`.
-6. Keep the old module paths for one release. Make old classes with `deprecated_env(swm_id, name, params)`, warn in old modules with `deprecated_module(module, use)`, and give lazy package attributes with `__getattr__ = lazy_exports(__name__, {name: submodule})`.
+6. Keep the old module paths for one release. Make old classes with `deprecated_env(swm_id, name, params)`, warn in old modules with `deprecated_module(__name__, use)`, and give lazy package attributes with `__getattr__ = lazy_exports(__name__, {name: submodule})`.
 
 The core tests in `tests/test_snv_core.py` and `tests/envs/test_snv_world.py` run for every id in `RECORDS` whose stable-envs class builds. A family test file compares the new id with the old env from the same states. `tests/envs/_snv.py` has the shared test helpers.
 
