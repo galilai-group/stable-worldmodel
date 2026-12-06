@@ -224,7 +224,6 @@ class ClassicAdapter(Adapter):
         return {'observation': out['observation'], 'state': out['observation']}
 
     def dataset_options(self, init_row, goal_row, callables=None):
-        """Start at the row's ``state``."""
         return {'state': np.asarray(init_row['state'], np.float64)}
 
 

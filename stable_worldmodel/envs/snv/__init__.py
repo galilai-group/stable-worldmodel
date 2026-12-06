@@ -32,7 +32,11 @@ from stable_worldmodel.envs.snv.env import (
     deprecated_module,
 )
 
-RECORDS: dict[str, Record] = {**pusht.RECORDS, **nav.RECORDS, **classic.RECORDS}
+RECORDS: dict[str, Record] = {
+    **pusht.RECORDS,
+    **nav.RECORDS,
+    **classic.RECORDS,
+}
 
 __all__ = [
     'NO_DATASET_MAPPING',
