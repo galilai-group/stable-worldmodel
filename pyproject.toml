@@ -26,7 +26,7 @@ dependencies = [
   "rich",
   "hydra-core",
   "typing-extensions>=4.5",
-  "stable-envs @ git+https://github.com/galilai-group/stable-envs@be04bebcaab13f01463267ce95eb01289ceeadfc",
+  "stable-envs @ git+https://github.com/galilai-group/stable-envs@9f6d32304348b77a3c17465ebb4a4695bacb60cd",
 ]
 
 [project.scripts]
@@ -52,7 +52,7 @@ data = [
 ]
 
 env = [
-    "stable-envs[pusht,navigation] @ git+https://github.com/galilai-group/stable-envs@be04bebcaab13f01463267ce95eb01289ceeadfc",
+    "stable-envs[pusht,navigation] @ git+https://github.com/galilai-group/stable-envs@9f6d32304348b77a3c17465ebb4a4695bacb60cd",
     "pygame",
     "pymunk",
     "shapely",
@@ -73,13 +73,13 @@ env = [
 # and ogbench take 3.17. The two lines do not install together; see
 # [tool.uv] conflicts.
 fetch = [
-    "stable-envs[robotics] @ git+https://github.com/galilai-group/stable-envs@be04bebcaab13f01463267ce95eb01289ceeadfc",
+    "stable-envs[robotics] @ git+https://github.com/galilai-group/stable-envs@9f6d32304348b77a3c17465ebb4a4695bacb60cd",
 ]
 dmc = [
-    "stable-envs[dmcontrol] @ git+https://github.com/galilai-group/stable-envs@be04bebcaab13f01463267ce95eb01289ceeadfc",
+    "stable-envs[dmcontrol] @ git+https://github.com/galilai-group/stable-envs@9f6d32304348b77a3c17465ebb4a4695bacb60cd",
 ]
 ogbench = [
-    "stable-envs[ogbench,ogbench-manipulation] @ git+https://github.com/galilai-group/stable-envs@be04bebcaab13f01463267ce95eb01289ceeadfc",
+    "stable-envs[ogbench,ogbench-manipulation] @ git+https://github.com/galilai-group/stable-envs@9f6d32304348b77a3c17465ebb4a4695bacb60cd",
 ]
 
 format = [
