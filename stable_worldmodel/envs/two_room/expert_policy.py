@@ -1,16 +1,13 @@
 """Deprecated: import ``TwoRoomExpert`` from ``stable_worldmodel.policy``."""
 
-import warnings
-
+from stable_worldmodel.envs.snv.env import deprecated_module
 from stable_worldmodel.policy.experts.two_room import (
     TwoRoomExpert as ExpertPolicy,
 )
 
-warnings.warn(
-    'stable_worldmodel.envs.two_room.expert_policy is deprecated; import '
-    'TwoRoomExpert from stable_worldmodel.policy',
-    DeprecationWarning,
-    stacklevel=2,
+deprecated_module(
+    'stable_worldmodel.envs.two_room.expert_policy',
+    'import TwoRoomExpert from stable_worldmodel.policy',
 )
 
 __all__ = ['ExpertPolicy']
