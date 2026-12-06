@@ -1,16 +1,12 @@
-"""Deprecated: ``gym.make('swm/QuadrupedDMControl-v0')`` runs on stable-envs."""
+"""Deprecated: make ``swm/QuadrupedDMControl-v0`` with ``gym.make``."""
 
-from stable_worldmodel.envs.snv.env import deprecated_env, deprecated_module
+from stable_worldmodel.envs.dmcontrol import _TASK_PARAMS, _USE
+from stable_worldmodel.envs.snv import deprecated_env, deprecated_module
 
-deprecated_module(
-    'stable_worldmodel.envs.dmcontrol.quadruped',
-    "make the env with gym.make('swm/QuadrupedDMControl-v0')",
-)
+deprecated_module(__name__, _USE)
 
 QuadrupedDMControlWrapper = deprecated_env(
-    'swm/QuadrupedDMControl-v0',
-    'QuadrupedDMControlWrapper',
-    ('task', 'seed', 'environment_kwargs', 'render_mode'),
+    'swm/QuadrupedDMControl-v0', 'QuadrupedDMControlWrapper', _TASK_PARAMS
 )
 
 __all__ = ['QuadrupedDMControlWrapper']

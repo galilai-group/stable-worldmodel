@@ -1,16 +1,12 @@
-"""Deprecated: ``gym.make('swm/ManipulatorDMControl-v0')`` runs on stable-envs."""
+"""Deprecated: make ``swm/ManipulatorDMControl-v0`` with ``gym.make``."""
 
-from stable_worldmodel.envs.snv.env import deprecated_env, deprecated_module
+from stable_worldmodel.envs.dmcontrol import _PARAMS, _USE
+from stable_worldmodel.envs.snv import deprecated_env, deprecated_module
 
-deprecated_module(
-    'stable_worldmodel.envs.dmcontrol.manipulator',
-    "make the env with gym.make('swm/ManipulatorDMControl-v0')",
-)
+deprecated_module(__name__, _USE)
 
 ManipulatorDMControlWrapper = deprecated_env(
-    'swm/ManipulatorDMControl-v0',
-    'ManipulatorDMControlWrapper',
-    ('seed', 'environment_kwargs', 'render_mode'),
+    'swm/ManipulatorDMControl-v0', 'ManipulatorDMControlWrapper', _PARAMS
 )
 
 __all__ = ['ManipulatorDMControlWrapper']
