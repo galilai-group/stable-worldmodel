@@ -123,8 +123,7 @@ class PiecewiseAdapter(TwoRoomAdapter):
     ``rendering.render_target`` leaf. The ``state`` and ``target_state``
     reset options pass as they are. A dataset row starts the agent at
     ``proprio`` (or ``state``) and puts the target at the goal row's
-    ``goal_proprio`` (or ``goal_state``), as the env's ``_set_state`` and
-    ``_set_goal_state`` did.
+    ``goal_proprio`` (or ``goal_state``).
     """
 
     def configure(self, kwargs) -> Config:
