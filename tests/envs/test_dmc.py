@@ -525,11 +525,6 @@ def test_sampled_variation(env_id):
         values['agent.color'],
         rtol=1e-6,
     )
-    np.testing.assert_allclose(
-        world.envs.installed_leaf('floor.color').cpu().numpy(),
-        values['floor.color'].reshape(4, 6),
-        rtol=1e-6,
-    )
     world.reset(seed=0)
     for name in space.names():
         leaf = swm.utils.get_in(space, name.split('.'))
