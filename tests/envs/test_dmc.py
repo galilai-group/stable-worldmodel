@@ -14,32 +14,64 @@ from pathlib import Path
 import gymnasium as gym
 import numpy as np
 import pytest
+import stable_envs as snv
 import torch
 
 import stable_worldmodel as swm
-from stable_worldmodel.envs.snv import RECORDS
+from stable_worldmodel.envs.snv import RECORDS, SnvEnv
+from stable_worldmodel.envs.snv.dmc import _SPECS
 from stable_worldmodel.world import SnvPool
 
-from ._snv import FakeDataset, actions, mse
-from .legacy import dmcontrol as legacy
+from ._snv import (
+    FakeDataset,
+    actions,
+    assert_deprecated_module,
+    assert_same,
+    assert_same_columns,
+    assert_same_info,
+    assert_same_rollout,
+    assert_same_variation_space,
+    gym_lockstep,
+    mse,
+    old_id,
+    old_rollout,
+    pair,
+    random_step,
+    rollout,
+)
 
 pytest.importorskip('dm_control')
 # stable-envs runs DM Control on MuJoCo 3.17 (the dmc extra).
 pytest.importorskip('mujoco', minversion='3.17')
 
+from .legacy.dmcontrol import (  # noqa: E402
+    acrobot,
+    ball_in_cup,
+    cartpole,
+    cheetah,
+    finger,
+    hopper,
+    humanoid,
+    manipulator,
+    pendulum,
+    quadruped,
+    reacher,
+    walker,
+)
+
 WRAPPERS = {
-    'swm/AcrobotDMControl-v0': 'acrobot.AcrobotDMControlWrapper',
-    'swm/PendulumDMControl-v0': 'pendulum.PendulumDMControlWrapper',
-    'swm/CartpoleDMControl-v0': 'cartpole.CartpoleDMControlWrapper',
-    'swm/ReacherDMControl-v0': 'reacher.ReacherDMControlWrapper',
-    'swm/CheetahDMControl-v0': 'cheetah.CheetahDMControlWrapper',
-    'swm/HopperDMControl-v0': 'hopper.HopperDMControlWrapper',
-    'swm/WalkerDMControl-v0': 'walker.WalkerDMControlWrapper',
-    'swm/HumanoidDMControl-v0': 'humanoid.HumanoidDMControlWrapper',
-    'swm/QuadrupedDMControl-v0': 'quadruped.QuadrupedDMControlWrapper',
-    'swm/BallInCupDMControl-v0': 'ball_in_cup.BallInCupDMControlWrapper',
-    'swm/FingerDMControl-v0': 'finger.FingerDMControlWrapper',
-    'swm/ManipulatorDMControl-v0': 'manipulator.ManipulatorDMControlWrapper',
+    'swm/AcrobotDMControl-v0': acrobot.AcrobotDMControlWrapper,
+    'swm/PendulumDMControl-v0': pendulum.PendulumDMControlWrapper,
+    'swm/CartpoleDMControl-v0': cartpole.CartpoleDMControlWrapper,
+    'swm/ReacherDMControl-v0': reacher.ReacherDMControlWrapper,
+    'swm/CheetahDMControl-v0': cheetah.CheetahDMControlWrapper,
+    'swm/HopperDMControl-v0': hopper.HopperDMControlWrapper,
+    'swm/WalkerDMControl-v0': walker.WalkerDMControlWrapper,
+    'swm/HumanoidDMControl-v0': humanoid.HumanoidDMControlWrapper,
+    'swm/QuadrupedDMControl-v0': quadruped.QuadrupedDMControlWrapper,
+    'swm/BallInCupDMControl-v0': ball_in_cup.BallInCupDMControlWrapper,
+    'swm/FingerDMControl-v0': finger.FingerDMControlWrapper,
+    'swm/ManipulatorDMControl-v0': manipulator.ManipulatorDMControlWrapper,
 }
 IDS = list(WRAPPERS)
 # One id of each stable-envs renderer.
@@ -132,50 +164,31 @@ FRAME_MSE = {
     'swm/ManipulatorDMControl-v0': 11.0,
 }
 INFO = ('success', 'qpos', 'qvel', 'score')
+KEYS = ('observation', *INFO)
 DATA = Path(__file__).parent / 'data'
 
 
 def _spec(env_id):
-    return RECORDS[env_id].adapter.spec
-
-
-def _wrapper(env_id):
-    module, name = WRAPPERS[env_id].split('.')
-    return getattr(getattr(legacy, module), name)
-
-
-@functools.cache
-def _import_legacy():
-    import importlib
-
-    for path in WRAPPERS.values():
-        importlib.import_module(f'{legacy.__name__}.{path.split(".")[0]}')
-
-
-def _old_id(env_id):
-    _import_legacy()
-    old = env_id.replace('swm/', 'swm-test/Old')
-    if old not in gym.registry:
-        gym.register(id=old, entry_point=_wrapper(env_id))
-    return old
+    return _SPECS[RECORDS[env_id].env_name]
 
 
 def _old(env_id, **kwargs):
-    _import_legacy()
-    return _wrapper(env_id)(**kwargs)
+    return WRAPPERS[env_id](**kwargs)
 
 
-def _same_info(info, old, t):
-    for key, value in old.items():
-        if key == 'env_name':
-            assert info[key] == value
-            continue
-        np.testing.assert_array_equal(info[key], value, err_msg=f'{key} {t}')
+def _old_rollout(envs, acts, seed, options=None):
+    """:func:`old_rollout` with the float32 rewards of ``SnvPool.step``."""
+
+    def columns(obs, info):
+        return {'observation': obs, **{k: info[k] for k in INFO}}
+
+    out = old_rollout(envs, acts, columns, seed, options)
+    for row in out[1:]:
+        row['reward'] = row['reward'].astype(np.float32)
+    return out
 
 
 def test_records():
-    import stable_envs as snv
-
     for env_id in IDS:
         assert gym.spec(env_id).entry_point.endswith('snv:SnvEnv')
         record, spec = RECORDS[env_id], _spec(env_id)
@@ -203,20 +216,7 @@ def test_every_task_class_has_the_leaves(env_id):
 def test_variation_space_keeps_the_swm_leaves(env_id):
     pool = SnvPool(env_id, num_envs=1)
     old = _old(env_id)
-    new_space, old_space = pool.variation_space, old.variation_space
-    assert isinstance(new_space, swm.spaces.Dict)
-    assert sorted(new_space.names()) == sorted(old_space.names())
-    for name in old_space.names():
-        a = swm.utils.get_in(new_space, name.split('.'))
-        b = swm.utils.get_in(old_space, name.split('.'))
-        assert type(a).__name__ == type(b).__name__, name
-        if hasattr(b, 'n'):
-            assert a.n == b.n and a.init_value == b.init_value, name
-            continue
-        assert a.dtype == b.dtype and a.shape == b.shape, name
-        np.testing.assert_array_equal(a.low, b.low, err_msg=name)
-        np.testing.assert_array_equal(a.high, b.high, err_msg=name)
-        np.testing.assert_array_equal(a.init_value, b.init_value, name)
+    assert_same_variation_space(pool.variation_space, old.variation_space)
     pool.close()
     old.close()
 
@@ -224,99 +224,23 @@ def test_variation_space_keeps_the_swm_leaves(env_id):
 @pytest.mark.parametrize('env_id', IDS)
 def test_gym_make_matches_the_old_env(env_id):
     env = gym.make(env_id)
-    old = gym.make(_old_id(env_id))
-    assert env.observation_space == old.observation_space
-    assert env.action_space == old.action_space
-    obs, info = env.reset(seed=3)
-    old_obs, old_info = old.reset(seed=3)
-    assert env.render().shape == (224, 224, 3)
-    np.testing.assert_array_equal(obs, old_obs)
-    assert set(info) == set(old_info)
-    _same_info(info, old_info, 0)
-    for t, action in enumerate(actions(env, 30), 1):
-        obs, reward, terminated, truncated, info = env.step(action)
-        old_obs, old_reward, *flags, old_info = old.step(action)
-        np.testing.assert_array_equal(obs, old_obs, err_msg=str(t))
-        assert reward == old_reward, t
-        assert [terminated, truncated] == flags, t
-        _same_info(info, old_info, t)
+    old = gym.make(old_id(env_id, WRAPPERS[env_id]))
+    for t, new_out, old_out in gym_lockstep(env, old, actions(env, 30)):
+        if t == 0:
+            assert env.render().shape == (224, 224, 3)
+        for a, b in zip(new_out[:-1], old_out[:-1], strict=True):
+            np.testing.assert_array_equal(a, b, err_msg=str(t))
+        assert_same_info(new_out[-1], old_out[-1])
     env.close()
     old.close()
 
 
 @pytest.mark.parametrize('env_id', IDS)
 def test_info_columns_match_the_old_env(env_id):
-    new = swm.World(env_id, num_envs=2, image_shape=(16, 16))
-    old = swm.World(_old_id(env_id), num_envs=2, image_shape=(16, 16))
-    for world in (new, old):
-        world.envs.reset(seed=0)
-        action = np.zeros(world.envs.action_space.shape)
-        world.infos = world.envs.step(action)[-1]
-    assert set(new.infos) == set(old.infos)
-    for key in old.infos:
-        if key == 'env_name':
-            assert new.infos[key] == old.infos[key]
-            continue
-        assert np.shape(new.infos[key]) == np.shape(old.infos[key]), key
-        assert new.infos[key].dtype == old.infos[key].dtype, key
+    new, old = pair(env_id, old_id(env_id, WRAPPERS[env_id]))
+    assert_same_columns(random_step(new), random_step(old))
     new.close()
     old.close()
-
-
-def _pool_rollout(pool, acts, **reset):
-    _, infos = pool.reset(**reset)
-    keys = ('observation', *INFO)
-    out = [{k: np.copy(infos[k][:, 0]) for k in keys}]
-    for action in acts:
-        _, reward, terminated, truncated, infos = pool.step(action)
-        out.append({k: np.copy(infos[k][:, 0]) for k in keys})
-        out[-1].update(
-            reward=np.copy(infos['reward'][:, 0]),
-            terminated=terminated.copy(),
-        )
-    return out
-
-
-def _old_rollout(envs, acts, seed, options=None):
-    rows = [
-        list(e.reset(seed=seed + i, options=options))
-        for i, e in enumerate(envs)
-    ]
-    out = [
-        {
-            'observation': np.stack([o for o, _ in rows]),
-            **{k: np.stack([i[k] for _, i in rows]) for k in INFO},
-        }
-    ]
-    for action in acts:
-        steps = [e.step(a) for e, a in zip(envs, action)]
-        out.append(
-            {
-                'observation': np.stack([s[0] for s in steps]),
-                **{k: np.stack([s[4][k] for s in steps]) for k in INFO},
-                'reward': np.array([s[1] for s in steps], np.float64),
-                'terminated': np.array([s[2] for s in steps]),
-            }
-        )
-    return out
-
-
-def _assert_same(new, old, exact=True):
-    for t, (a, b) in enumerate(zip(new, old, strict=True)):
-        for key in b:
-            if exact or key == 'terminated':
-                np.testing.assert_array_equal(a[key], b[key], f'{key} {t}')
-            else:
-                np.testing.assert_allclose(
-                    a[key], b[key], rtol=1e-5, atol=1e-6, err_msg=f'{key} {t}'
-                )
-
-
-def _same(a, b, exact, msg):
-    if exact:
-        np.testing.assert_array_equal(a, b, err_msg=msg)
-    else:
-        np.testing.assert_allclose(a, b, rtol=1e-9, atol=1e-12, err_msg=msg)
 
 
 @pytest.mark.parametrize('physics', [False, True], ids=['default', 'physics'])
@@ -327,13 +251,13 @@ def test_same_state_rollout_matches_the_old_env(env_id, physics):
     and at the physics values of ``PHYSICS``."""
     n = 2
     options = {'variation_values': PHYSICS[env_id]} if physics else None
-    exact = not physics
+    tolerance = {'rtol': 1e-9, 'atol': 1e-12} if physics else None
     pool = SnvPool(env_id, num_envs=n)
     old = [_old(env_id) for _ in range(n)]
     _, infos = pool.reset(seed=11, options=options)
     for i, env in enumerate(old):
         obs, _ = env.reset(seed=11 + i, options=options)
-        _same(infos['observation'][i, 0], obs, exact, 'reset')
+        assert_same(infos['observation'][i, 0], obs, tolerance, 'reset')
     if physics:
         values = pool.variation_values()
         for name, value in PHYSICS[env_id].items():
@@ -347,11 +271,11 @@ def test_same_state_rollout_matches_the_old_env(env_id, physics):
         _, reward, terminated, _, infos = pool.step(action)
         for i, env in enumerate(old):
             obs, old_reward, old_terminated, _, info = env.step(action[i])
-            _same(infos['observation'][i, 0], obs, exact, f'{t} {i}')
-            _same(infos['reward'][i, 0], old_reward, exact, f'reward {t}')
+            assert_same(infos['observation'][i, 0], obs, tolerance, f'{t}')
+            assert_same(infos['reward'][i, 0], old_reward, tolerance, f'{t}')
             assert bool(terminated[i]) == old_terminated, (t, i)
             for key in ('qpos', 'qvel', 'success'):
-                _same(infos[key][i, 0], info[key], exact, f'{key} {t} {i}')
+                assert_same(infos[key][i, 0], info[key], tolerance, key)
             contact |= env.env.physics.data.ncon > 0
     if env_id in CONTACT:
         assert contact
@@ -367,12 +291,12 @@ def test_dead_leaves_change_no_dynamics(env_id):
     options = {'variation_values': DEAD[env_id]}
     pool = SnvPool(env_id, num_envs=2)
     acts = actions(pool, 100, 4)
-    base = _pool_rollout(pool, acts, seed=5)
-    dead = _pool_rollout(pool, acts, seed=5, options=options)
+    base = rollout(pool, acts, KEYS, seed=5)
+    dead = rollout(pool, acts, KEYS, seed=5, options=options)
     pool.close()
-    _assert_same(dead, base)
+    assert_same_rollout(dead, base)
     old = [_old(env_id) for _ in range(2)]
-    _assert_same(dead, _old_rollout(old, acts, 5, options))
+    assert_same_rollout(dead, _old_rollout(old, acts, 5, options))
     for env in old:
         env.close()
 
@@ -391,8 +315,8 @@ def test_tasks_match_the_old_env(env_id, task):
     old = [_old(env_id, task=task)]
     assert pool.single_observation_space == old[0].observation_space
     acts = actions(pool, 50, seed=3)
-    _assert_same(
-        _pool_rollout(pool, acts, seed=4),
+    assert_same_rollout(
+        rollout(pool, acts, KEYS, seed=4),
         _old_rollout(old, acts, 4),
     )
     pool.close()
@@ -424,7 +348,7 @@ def test_state_option_matches_the_old_env(env_id):
     options = {'state': state}
     pool = SnvPool(env_id, num_envs=2)
     acts = actions(pool, 50, seed=5)
-    new = _pool_rollout(pool, acts, seed=6, options=options)
+    new = rollout(pool, acts, KEYS, seed=6, options=options)
     ref = _old_rollout(
         [_reset_context(old), _reset_context(_old(env_id))],
         acts,
@@ -435,9 +359,9 @@ def test_state_option_matches_the_old_env(env_id):
         # The accelerometer and force-torque values of the first
         # observation differ after a state reset; the later steps are equal.
         keep = np.r_[0:48, 51:54]
-        new[0]['observation'] = new[0]['observation'][:, keep]
-        ref[0]['observation'] = ref[0]['observation'][:, keep]
-    _assert_same(new, ref)
+        new[0]['observation'] = new[0]['observation'][..., keep]
+        ref[0]['observation'] = ref[0]['observation'][..., keep]
+    assert_same_rollout(new, ref)
     per_env = np.stack([state, state * 0.5])
     _, infos = pool.reset(seed=6, options={'state': per_env})
     nq = len(old.info['qpos'])
@@ -460,8 +384,8 @@ def test_ball_in_cup_success_matches_the_old_env():
     pool = SnvPool(env_id, num_envs=2)
     old = [ref, _old(env_id)]
     acts = [a * 0.1 for a in actions(pool, 40, seed=9)]
-    new = _pool_rollout(pool, acts, seed=9, options=options)
-    _assert_same(new, _old_rollout(old, acts, 9, options))
+    new = rollout(pool, acts, KEYS, seed=9, options=options)
+    assert_same_rollout(new, _old_rollout(old, acts, 9, options))
     assert any((r['success'] == 1.0).any() for r in new[1:])
     pool.close()
     for env in old:
@@ -482,13 +406,13 @@ def test_qpos_match_target_matches_the_old_env():
             {k: v for k, v in r.items() if k != 'success'} for r in rollout
         ]
 
-    a = _pool_rollout(pool, acts, seed=7, options=options)
+    a = rollout(pool, acts, KEYS, seed=7, options=options)
     b = _old_rollout(old, acts, 7, options)
-    _assert_same(without_success(a), without_success(b))
+    assert_same_rollout(without_success(a), without_success(b))
     assert a[1]['terminated'][0] and a[1]['success'][0] == 1.0
     # A reset without the option keeps each row's target.
-    _assert_same(
-        without_success(_pool_rollout(pool, acts, seed=8)),
+    assert_same_rollout(
+        without_success(rollout(pool, acts, KEYS, seed=8)),
         without_success(_old_rollout(old, acts, 8)),
     )
     targets = np.array([[0.1, -0.2], [0.3, 0.4]])
@@ -658,33 +582,31 @@ def test_legacy_path_reads_the_state():
 
 
 def test_old_import_paths():
-    import importlib
-
-    from stable_worldmodel.envs.snv import SnvEnv
     from stable_worldmodel.policy import DMCExpert, DMCExpertPolicy
 
+    package = 'stable_worldmodel.envs.dmcontrol'
+    old_cheetah = assert_deprecated_module(f'{package}.cheetah')
+    old_acrobot = assert_deprecated_module(f'{package}.acrobot')
+    dmcontrol = assert_deprecated_module(f'{package}.dmcontrol')
+    expert_policy = assert_deprecated_module(f'{package}.expert_policy')
     with warnings.catch_warnings():
         warnings.simplefilter('ignore', DeprecationWarning)
-        from stable_worldmodel.envs.dmcontrol import ExpertPolicy, cheetah
-        from stable_worldmodel.envs.dmcontrol import expert_policy
-        from stable_worldmodel.envs.dmcontrol import acrobot, dmcontrol
+        from stable_worldmodel.envs.dmcontrol import ExpertPolicy
     assert ExpertPolicy is DMCExpert
+    assert expert_policy.ExpertPolicy is DMCExpert
     assert issubclass(DMCExpertPolicy, DMCExpert)
     assert dmcontrol.DMControlWrapper is SnvEnv
-    for module in (cheetah, acrobot, dmcontrol, expert_policy):
-        with pytest.warns(DeprecationWarning, match='deprecated'):
-            importlib.reload(module)
     with pytest.warns(DeprecationWarning, match='deprecated'):
-        env = cheetah.CheetahDMControlWrapper(task='flip')
+        env = old_cheetah.CheetahDMControlWrapper(task='flip')
     assert isinstance(env, SnvEnv)
     assert env._pool.cls == 'DMCCheetahFlip'
     env.close()
     with pytest.warns(DeprecationWarning, match='deprecated'):
-        env = cheetah.CheetahDMControlWrapper('run-backward', 3)
+        env = old_cheetah.CheetahDMControlWrapper('run-backward', 3)
     assert env._pool.cls == 'DMCCheetahRunBackward'
     env.close()
     with pytest.warns(DeprecationWarning, match='deprecated'):
-        env = acrobot.AcrobotDMControlWrapper(None, None, 'rgb_array')
+        env = old_acrobot.AcrobotDMControlWrapper(None, None, 'rgb_array')
     assert env.render_mode == 'rgb_array'
     env.close()
 
