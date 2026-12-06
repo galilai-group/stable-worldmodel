@@ -83,7 +83,7 @@ ogbench = [
 ]
 # swm/PFRocketLanding-v0 and its expert.
 rocket = [
-    "stable-envs[rocket] @ git+https://github.com/galilai-group/stable-envs@be04bebcaab13f01463267ce95eb01289ceeadfc",
+    "stable-envs[rocket] @ git+https://github.com/galilai-group/stable-envs@9f6d32304348b77a3c17465ebb4a4695bacb60cd",
     "cvxpy",
 ]
 
