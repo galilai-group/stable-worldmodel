@@ -10,6 +10,14 @@ external_links:
 
 A collection of 3D contact-rich manipulation environments built using the [Gymnasium Robotics](https://github.com/Farama-Foundation/Gymnasium-Robotics) API. The environments use the [MuJoCo](https://mujoco.org/) physics engine to simulate diverse robotic kinematics, explicitly tracking continuous-control primitives like reaching, pushing, sliding, and pick-and-place dynamics.
 
+The Fetch ids run on [stable-envs](https://github.com/galilai-group/stable-envs). stable-envs keeps the Gymnasium-Robotics dynamics, rewards, observations and time limit. It steps all the envs of a `World` as one batch. Install the `fetch` extra:
+
+```bash
+pip install 'stable-worldmodel[fetch]'
+```
+
+The `env_id`, `flatten`, `resolution` and `init_value` arguments apply. stable-envs draws the frames at 480 x 480, and `World` resizes them to `image_shape`. `env.unwrapped.compute_reward(achieved_goal, desired_goal, info)` gives the Gymnasium-Robotics reward, for HER.
+
 ```python
 import stable_worldmodel as swm
 
@@ -55,7 +63,7 @@ An agent controls a 7-DoF Fetch robotic arm. The agent manipulates explicit Cart
 | Observation Space (Push/Slide/Pick) | `Box(-inf, inf, shape=(28,))` — Flattened `observation` + `desired_goal` arrays |
 | Reward | Standard sparse/dense task rewards depending on upstream configurations |
 | Episode Length | 50 steps (default) |
-| Render Size | Configurable via `resolution=224` on init |
+| Render Size | Drawn at 480, resized to `image_shape`; `env.render()` gives `resolution` (224 by default) |
 | Physics | MuJoCo |
 
 ### Task Types
@@ -129,3 +137,7 @@ obs, info = world.reset(options={
     }
 })
 ```
+
+#### Start and goal options
+
+The `object_qpos` reset option puts the block at a position and a quaternion `(w, x, y, z)`, shape `(7,)`. The `goal_state` reset option sets the goal, shape `(3,)`. Each option takes one value for all envs or one value per env. `World.evaluate(dataset=...)` uses them: each env starts with the block pose of its start row and the achieved goal of its goal row. The gripper starts at its reset pose.
