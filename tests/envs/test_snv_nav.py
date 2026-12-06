@@ -96,9 +96,8 @@ def _olds(env_id, pool, **kwargs):
 
 
 class _MazePolicy:
-    """Goes to the goal at full speed, with noise, so that it reaches the
-    goal and runs into walls. With ``aim='wall'`` it goes to the centre of
-    the first wall instead, so that it runs into that wall."""
+    """Goes to the goal (or to the first wall with ``aim='wall'``) at full
+    speed, with noise, so that it reaches the goal and runs into walls."""
 
     def __init__(self, pool, seed, aim='goal'):
         self.pool = pool
@@ -134,12 +133,8 @@ def _blocked(pool, before, after, action, i) -> bool:
 
 
 def _rollout(env_id, pool, steps, seed, options=None, aim='goal', **kwargs):
-    """Step ``pool`` and one old env per env from the same states.
-
-    Returns the largest error of each compared value, the frame MSE of
-    the first steps, the number of terminations and the number of steps
-    that a wall blocked (SimplePointMaze).
-    """
+    """Worst errors, frame MSE, terminations and wall-blocked steps of a
+    same-state rollout of ``pool`` against the old envs."""
     _, infos = pool.reset(seed=seed, options=options)
     olds = _olds(env_id, pool, **kwargs)
     policy = _policy(env_id, pool, seed, aim)
@@ -604,8 +599,6 @@ def _position(env_id, episode, t):
 
 
 def _dataset(env_id):
-    """A fake SimplePointMaze or Piecewise dataset."""
-
     def row(e, t):
         position = np.array(_position(env_id, e, t), np.float32)
         if env_id == MAZE:
