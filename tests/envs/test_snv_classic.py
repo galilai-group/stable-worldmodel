@@ -11,11 +11,25 @@ import numpy as np
 import pytest
 
 import stable_worldmodel as swm
-from stable_worldmodel.envs.snv import RECORDS
+from stable_worldmodel.envs.snv import RECORDS, SnvEnv
+from stable_worldmodel.envs.snv.classic import _u8
 from stable_worldmodel.policy import RandomPolicy
-from stable_worldmodel.world import EnvPool, SnvPool
+from stable_worldmodel.world import SnvPool
 
-from ._snv import FakeDataset, mse
+from ._snv import (
+    FakeDataset,
+    assert_deprecated_module,
+    assert_same_columns,
+    assert_same_info,
+    assert_same_rollout,
+    assert_same_variation_space,
+    gym_lockstep,
+    mse,
+    old_id,
+    pair,
+    random_step,
+    rollout,
+)
 from ._snv import actions as _actions
 from .legacy import gymnasium_control as legacy
 
@@ -39,7 +53,7 @@ FIELDS = {
     'swm/PendulumControl-v1': ('theta', 'theta_dot'),
 }
 # Values that float32 does not hold: the trajectory follows the float64
-# value, as in the SWM envs.
+# value, as in the old wrappers.
 PHYSICS = {
     'swm/CartPoleControl-v1': {
         'physics.gravity': [9.81],
@@ -96,60 +110,23 @@ COLOR_MSE = {'native': 12.0, 'small': 3.0}
 
 
 def _old_id(env_id):
-    old = env_id.replace('swm/', 'swm-test/Old')
-    if old not in gym.registry:
-        gym.register(id=old, entry_point=OLD[env_id])
-    return old
+    return old_id(env_id, OLD[env_id])
 
 
-def _u8(value):
-    return (np.clip(np.asarray(value), 0, 1) * 255 + 0.5).astype(np.uint8)
-
-
-def _pair(swm_id, num_envs=3, **kwargs):
-    new = swm.World(swm_id, num_envs=num_envs, image_shape=(32, 32), **kwargs)
-    old = swm.World(
-        _old_id(swm_id), num_envs=num_envs, image_shape=(32, 32), **kwargs
-    )
-    assert isinstance(new.envs, SnvPool) and isinstance(old.envs, EnvPool)
-    return new, old
+def _pair(env_id, num_envs=3, **kwargs):
+    return pair(env_id, _old_id(env_id), num_envs=num_envs, **kwargs)
 
 
 def _rollout(pool, actions, **reset):
-    _, infos = pool.reset(**reset)
-    out = [{k: np.copy(infos[k]) for k in ('observation', 'state')}]
-    for action in actions:
-        with warnings.catch_warnings():
-            warnings.simplefilter('ignore')
-            _, reward, terminated, truncated, infos = pool.step(action)
-        out.append(
-            {
-                'observation': np.copy(infos['observation']),
-                'state': np.copy(infos['state']),
-                'reward': reward.copy(),
-                'terminated': terminated.copy(),
-                'truncated': truncated.copy(),
-            }
-        )
-    return out
-
-
-def _assert_same_rollout(new, old):
-    assert len(new) == len(old)
-    for t, (a, b) in enumerate(zip(new, old)):
-        for key in b:
-            np.testing.assert_array_equal(a[key], b[key], err_msg=f'{key} {t}')
+    return rollout(pool, actions, ('observation', 'state'), **reset)
 
 
 def _sync(env_id, old, pool, i):
-    """Write the State of env ``i`` into the Gymnasium env of ``old``.
-
-    The state is float64, except a MountainCarContinuous state after a
-    step, which Gymnasium keeps as float32 (stable-envs too).
-    """
+    """Write the State of env ``i`` into the Gymnasium env of ``old``."""
     env = old.env.unwrapped
     values = [float(pool.state[n][i].reshape(-1)[0]) for n in FIELDS[env_id]]
     dtype = np.float64
+    # Gymnasium keeps a MountainCarContinuous state as float32 after a step.
     if env_id == 'swm/MountainCarContinuousControl-v0':
         dtype = np.asarray(env.state).dtype
     env.state = np.asarray(values, dtype=dtype)
@@ -183,8 +160,7 @@ def test_records():
 @pytest.mark.parametrize('physics', [False, True])
 @pytest.mark.parametrize('env_id', IDS)
 def test_same_state_rollout_matches_the_old_env(env_id, physics):
-    """Each step starts the old env at the new State; ``physics`` sets
-    physics values that float32 does not hold."""
+    """Each step starts the old env at the new State."""
     n = 4
     options = {'variation_values': PHYSICS[env_id]} if physics else {}
     pool = SnvPool(env_id, num_envs=n)
@@ -243,12 +219,11 @@ def test_same_state_rollout_matches_the_old_env(env_id, physics):
 
 @pytest.mark.parametrize('env_id', IDS)
 def test_physics_values_keep_their_float64_value(env_id):
-    """A free-running rollout with physics values that float32 does not
-    hold gives the old trajectory."""
+    """Physics values that float32 does not hold give the old trajectory."""
     new, old = _pair(env_id)
     options = {'variation_values': PHYSICS[env_id]}
     actions = _actions(new.envs, STEPS, seed=1)
-    _assert_same_rollout(
+    assert_same_rollout(
         _rollout(new.envs, actions, seed=2, options=options),
         _rollout(old.envs, actions, seed=2, options=options),
     )
@@ -266,26 +241,11 @@ def test_physics_values_keep_their_float64_value(env_id):
 def test_gym_make_matches_the_old_env(env_id):
     env = gym.make(env_id)
     old = gym.make(_old_id(env_id), render_mode='rgb_array')
-    assert env.observation_space == old.observation_space
-    assert env.action_space == old.action_space
-    obs, info = env.reset(seed=3)
-    old_obs, old_info = old.reset(seed=3)
-    np.testing.assert_array_equal(obs, old_obs)
-    assert set(info) == set(old_info)
-    assert info['env_name'] == old_info['env_name']
-    np.testing.assert_array_equal(info['state'], old_info['state'])
-    assert info['state'].dtype == old_info['state'].dtype
-    np.testing.assert_array_equal(env.render(), old.render())
-    action = env.action_space.sample()
-    obs, reward, terminated, truncated, info = env.step(action)
-    old_obs, old_reward, old_terminated, old_truncated, old_info = old.step(
-        action
-    )
-    np.testing.assert_array_equal(obs, old_obs)
-    assert reward == old_reward
-    assert (terminated, truncated) == (old_terminated, old_truncated)
-    assert set(info) == set(old_info)
-    np.testing.assert_array_equal(env.render(), old.render())
+    for _, out, old_out in gym_lockstep(env, old, [env.action_space.sample()]):
+        for a, b in zip(out[:-1], old_out[:-1], strict=True):
+            np.testing.assert_array_equal(a, b)
+        assert_same_info(out[-1], old_out[-1])
+        np.testing.assert_array_equal(env.render(), old.render())
     env.close()
     old.close()
 
@@ -294,17 +254,9 @@ def test_gym_make_matches_the_old_env(env_id):
 def test_variation_space_keeps_the_swm_leaves(env_id):
     pool = SnvPool(env_id, num_envs=1)
     old = OLD[env_id]()
-    new_space, old_space = pool.variation_space, old.variation_space
-    assert isinstance(new_space, swm.spaces.Dict)
-    assert sorted(new_space.names()) == sorted(old_space.names())
-    for name in old_space.names():
-        a = swm.utils.get_in(new_space, name.split('.'))
-        b = swm.utils.get_in(old_space, name.split('.'))
-        assert type(a) is type(b), name
-        assert a.dtype == b.dtype and a.shape == b.shape, name
-        np.testing.assert_array_equal(a.low, b.low, err_msg=name)
-        np.testing.assert_array_equal(a.high, b.high, err_msg=name)
-        np.testing.assert_array_equal(a.value, b.value, err_msg=name)
+    assert_same_variation_space(
+        pool.variation_space, old.variation_space, value='value'
+    )
     pool.close()
     old.close()
 
@@ -312,19 +264,11 @@ def test_variation_space_keeps_the_swm_leaves(env_id):
 @pytest.mark.parametrize('env_id', IDS)
 def test_info_columns_match_the_old_env(env_id):
     new, old = _pair(env_id)
-    for world in (new, old):
-        world.set_policy(RandomPolicy(seed=0))
-        world.envs.reset(seed=0)
-        world.infos = world.envs.step(world.policy.get_action(None))[-1]
-    assert set(new.infos) == set(old.infos)
-    for key in old.infos:
-        if key == 'env_name':
-            assert new.infos[key] == old.infos[key]
-            continue
-        assert np.shape(new.infos[key]) == np.shape(old.infos[key]), key
-    for key in ('observation', 'state', 'action', 'reward'):
-        if key in old.infos:
-            assert new.infos[key].dtype == old.infos[key].dtype, key
+    assert_same_columns(
+        random_step(new),
+        random_step(old),
+        dtype_keys=('observation', 'state', 'action', 'reward'),
+    )
     new.close()
     old.close()
 
@@ -333,7 +277,7 @@ def test_info_columns_match_the_old_env(env_id):
 def test_rollouts_match_the_old_env(env_id):
     new, old = _pair(env_id)
     actions = _actions(new.envs, STEPS)
-    _assert_same_rollout(
+    assert_same_rollout(
         _rollout(new.envs, actions, seed=5),
         _rollout(old.envs, actions, seed=5),
     )
@@ -355,7 +299,7 @@ def test_gymnasium_arguments_match_the_old_env(env_id, kwargs):
     actions = _actions(new.envs, 220, seed=4)
     a = _rollout(new.envs, actions, seed=7)
     b = _rollout(old.envs, actions, seed=7)
-    _assert_same_rollout(a, b)
+    assert_same_rollout(a, b)
     for name, value in kwargs.items():
         if name != 'env_id':
             assert getattr(new.envs.env, name) == value
@@ -380,7 +324,7 @@ def test_reset_bounds_match_the_old_env(env_id, low, high):
     new, old = _pair(env_id)
     options = {'low': low, 'high': high}
     actions = _actions(new.envs, 20, seed=3)
-    _assert_same_rollout(
+    assert_same_rollout(
         _rollout(new.envs, actions, seed=9, options=options),
         _rollout(old.envs, actions, seed=9, options=options),
     )
@@ -395,7 +339,7 @@ def test_pendulum_reset_bounds_match_the_old_env(options):
     new, old = _pair('swm/PendulumControl-v1')
     actions = _actions(new.envs, 50, seed=3)
     a = _rollout(new.envs, actions, seed=9, options=options)
-    _assert_same_rollout(
+    assert_same_rollout(
         a, _rollout(old.envs, actions, seed=9, options=options)
     )
     cos, sin = a[0]['state'][:, 0, 0], a[0]['state'][:, 0, 1]
@@ -418,7 +362,7 @@ def test_pendulum_g_sets_the_gravity_default():
     reference = SnvPool('swm/PendulumControl-v1', num_envs=2, g=9.81)
     actions = _actions(pool, 50)
     options = {'variation_values': {'physics.g': [9.81]}}
-    _assert_same_rollout(
+    assert_same_rollout(
         _rollout(reference, actions, seed=0),
         _rollout(pool, actions, seed=0, options=options),
     )
@@ -477,11 +421,8 @@ def _interior(mask):
 
 @pytest.mark.parametrize('env_id', IDS)
 def test_set_colors_against_the_old_frames(env_id):
-    """Set colours appear in both frames, and the interior pixels that the
-    old wrapper swapped to a set colour (all four neighbours swapped too) have
-    that colour in the new frame. The other pixels differ only on the
-    antialiased edges, so the raw MSE against the old frames over 30 steps
-    is bounded at native size and at 64x64."""
+    """Interior pixels of each set colour match; the edges differ, so the
+    raw MSE is bounded."""
     new = swm.World(env_id, num_envs=2, image_shape=(64, 64))
     old = swm.World(_old_id(env_id), num_envs=2, image_shape=(64, 64))
     options = {'variation_values': COLORS[env_id]}
@@ -596,8 +537,7 @@ def test_sampled_physics_drive_the_old_trajectory(env_id):
 
 @pytest.mark.parametrize('env_id', IDS)
 def test_state_option_per_env(env_id):
-    """The ``state`` option starts each env at its value; the old env
-    from that state gives the same steps."""
+    """The old env started at the ``state`` option gives the same steps."""
     n = 3
     pool = SnvPool(env_id, num_envs=n)
     _, infos = pool.reset(seed=1)
@@ -653,8 +593,7 @@ def _dataset_state(env_id, episode, t):
 
 @pytest.mark.parametrize('env_id', IDS)
 def test_dataset_evaluation_with_several_envs(env_id):
-    """Each env starts at its row's ``state``. As in old SWM
-    ``evaluate``, the ``variation.*`` columns are not restored."""
+    """Each env starts at its row's ``state``; ``variation.*`` stays default."""
     n = 3
     variation = {
         name: value
@@ -733,25 +672,17 @@ def test_legacy_path_reads_the_state():
 
 
 def test_old_import_paths():
-    import importlib
-
-    from stable_worldmodel.envs.snv import SnvEnv
-
-    for module, names in [
-        ('base', ['GymControlWrapper']),
-        ('cartpole', ['CartPoleWrapper']),
-        ('mountain_car', ['MountainCarWrapper']),
-        ('acrobot', ['AcrobotWrapper']),
-        ('pendulum', ['PendulumWrapper']),
+    for module, name in [
+        ('base', 'GymControlWrapper'),
+        ('cartpole', 'CartPoleWrapper'),
+        ('mountain_car', 'MountainCarWrapper'),
+        ('acrobot', 'AcrobotWrapper'),
+        ('pendulum', 'PendulumWrapper'),
     ]:
-        name = f'stable_worldmodel.envs.gymnasium_control.{module}'
-        with warnings.catch_warnings():
-            warnings.simplefilter('ignore', DeprecationWarning)
-            loaded = importlib.import_module(name)
-        with pytest.warns(DeprecationWarning, match='deprecated'):
-            importlib.reload(loaded)
-        for attr in names:
-            assert callable(getattr(loaded, attr))
+        loaded = assert_deprecated_module(
+            f'stable_worldmodel.envs.gymnasium_control.{module}'
+        )
+        assert callable(getattr(loaded, name))
     from stable_worldmodel.envs import gymnasium_control
 
     with warnings.catch_warnings():
