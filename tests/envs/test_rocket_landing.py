@@ -11,9 +11,6 @@ reset, which also draws the thrust noise, so its rollouts are not the ones
 of PyFlyt.
 """
 
-import importlib
-import warnings
-
 import gymnasium as gym
 import numpy as np
 import pytest
@@ -21,84 +18,58 @@ import pytest
 import stable_worldmodel as swm
 from stable_worldmodel.envs.snv import RECORDS
 from stable_worldmodel.policy import RandomPolicy
-from stable_worldmodel.world import EnvPool, SnvPool
+from stable_worldmodel.world import SnvPool
 
 pytest.importorskip('PyFlyt')
 
 from PIL import Image  # noqa: E402
 
-from ._snv import FakeDataset, actions, mse  # noqa: E402
+from ._snv import (  # noqa: E402
+    FakeDataset,
+    actions,
+    assert_deprecated_module,
+    assert_same,
+    assert_same_columns,
+    assert_same_info,
+    assert_same_rollout,
+    assert_same_variation_space,
+    gym_lockstep,
+    mse,
+    old_id,
+    old_rollout,
+    pair,
+    random_step,
+    rollout,
+)
 from .legacy import rocket_landing as legacy  # noqa: E402
 
 ENV_ID = 'swm/PFRocketLanding-v0'
 STEPS = 200
+CLOSE = {'rtol': 1e-9, 'atol': 1e-9}
 # Raw MSE (uint8 scale) of the frames against the old PyBullet frames.
 # Measured 0.0000 at 480, 224 and 64.
 FRAME_MSE = 1.0
 
 
-def _old_id(**kwargs):
-    old = 'swm-test/OldPFRocketLanding-v0'
-    if old not in gym.registry:
-        gym.register(id=old, entry_point=legacy.RocketLandingEnv)
-    return old
+def _old_id():
+    return old_id(ENV_ID, legacy.RocketLandingEnv)
 
 
-def _pair(num_envs=2, **kwargs):
-    new = swm.World(ENV_ID, num_envs=num_envs, image_shape=(32, 32), **kwargs)
-    old = swm.World(
-        _old_id(), num_envs=num_envs, image_shape=(32, 32), **kwargs
+def _rollout(pool, acts, **reset):
+    return rollout(pool, acts, ('observation',), **reset)
+
+
+def _old_rollout(acts, seed, options=None, **kwargs):
+    """:func:`old_rollout` of two old envs, with float32 rewards."""
+    envs = [legacy.RocketLandingEnv(**kwargs) for _ in range(2)]
+    out = old_rollout(
+        envs, acts, lambda obs, info: {'observation': obs}, seed, options
     )
-    assert isinstance(new.envs, SnvPool) and isinstance(old.envs, EnvPool)
-    return new, old
-
-
-def _rollout(pool, actions, **reset):
-    _, infos = pool.reset(**reset)
-    out = [{'observation': np.copy(infos['observation'])}]
-    for action in actions:
-        _, reward, terminated, truncated, infos = pool.step(action)
-        out.append(
-            {
-                'observation': np.copy(infos['observation']),
-                'reward': reward.copy(),
-                'terminated': terminated.copy(),
-                'truncated': truncated.copy(),
-            }
-        )
-    return out
-
-
-def _old_rollout(num_envs, actions, seed, options=None, **kwargs):
-    """``_rollout`` of one old env per row, made with seed ``seed + i``."""
-    envs = [legacy.RocketLandingEnv(**kwargs) for _ in range(num_envs)]
-    obs = [
-        env.reset(seed=seed + i, options=options)[0]
-        for i, env in enumerate(envs)
-    ]
-    out = [{'observation': np.stack(obs)[:, None]}]
-    for action in actions:
-        steps = [env.step(a) for env, a in zip(envs, action)]
-        out.append(
-            {
-                'observation': np.stack([s[0] for s in steps])[:, None],
-                'reward': np.array([s[1] for s in steps], np.float32),
-                'terminated': np.array([s[2] for s in steps]),
-                'truncated': np.array([s[3] for s in steps]),
-            }
-        )
     for env in envs:
         env.close()
+    for step in out[1:]:
+        step['reward'] = step['reward'].astype(np.float32)
     return out
-
-
-def _assert_close(new, old, rtol=1e-9, atol=1e-9):
-    assert len(new) == len(old)
-    for t, (a, b) in enumerate(zip(new, old)):
-        for key in b:
-            np.testing.assert_allclose(
-                a[key], b[key], rtol=rtol, atol=atol, err_msg=f'{key} {t}'
-            )
 
 
 def test_record():
@@ -109,38 +80,25 @@ def test_record():
 def test_gym_make_matches_the_old_env():
     env = gym.make(ENV_ID)
     old = gym.make(_old_id(), render_mode='rgb_array')
-    assert env.observation_space == old.observation_space
-    assert env.action_space == old.action_space
-    obs, info = env.reset(seed=3)
-    old_obs, old_info = old.reset(seed=3)
-    np.testing.assert_allclose(obs, old_obs, rtol=1e-9, atol=1e-9)
-    assert set(info) == set(old_info)
-    assert info['goal'].shape == old_info['goal'].shape == (480, 480, 3)
+    run = gym_lockstep(env, old, [env.action_space.sample()])
+    for t, out, old_out in run:
+        if t == 0:
+            assert_same(out[0], old_out[0], CLOSE)
+            assert_same_info(out[1], old_out[1], values=False)
+            assert out[1]['goal'].shape == (480, 480, 3)
+            continue
+        tolerance = {'rtol': 1e-6, 'atol': 1e-6}
+        assert_same(out[0], old_out[0], tolerance)
+        assert_same(out[1], old_out[1], tolerance)
+        assert_same_info(out[-1], old_out[-1], skip=('goal',))
     assert env.render().shape == old.render().shape
-    action = env.action_space.sample()
-    obs, reward, terminated, truncated, info = env.step(action)
-    old_obs, old_reward, *_, old_info = old.step(action)
-    np.testing.assert_allclose(obs, old_obs, rtol=1e-6, atol=1e-6)
-    np.testing.assert_allclose(reward, old_reward, rtol=1e-6, atol=1e-6)
-    assert set(info) == set(old_info)
-    for key, value in old_info.items():
-        assert type(info[key]) is type(value), key
-        if not isinstance(value, np.ndarray):
-            assert info[key] == value, key
     env.close()
     old.close()
 
 
 def test_info_columns_match_the_old_env():
-    new, old = _pair()
-    for world in (new, old):
-        world.set_policy(RandomPolicy(seed=0))
-        world.envs.reset(seed=0)
-        world.infos = world.envs.step(world.policy.get_action(None))[-1]
-    assert set(new.infos) == set(old.infos)
-    for key in old.infos:
-        assert np.shape(new.infos[key]) == np.shape(old.infos[key]), key
-        assert new.infos[key].dtype == old.infos[key].dtype, key
+    new, old = pair(ENV_ID, _old_id())
+    assert_same_columns(random_step(new), random_step(old))
     new.close()
     old.close()
 
@@ -152,9 +110,10 @@ def test_info_columns_match_the_old_env():
 def test_free_flight_matches_the_old_env(options):
     pool = SnvPool(ENV_ID, num_envs=2)
     acts = actions(pool, STEPS, seed=1)
-    _assert_close(
+    assert_same_rollout(
         _rollout(pool, acts, seed=7, options=options),
-        _old_rollout(2, acts, 7, options),
+        _old_rollout(acts, 7, options),
+        **CLOSE,
     )
     pool.close()
 
@@ -184,7 +143,7 @@ def test_constructor_arguments_match_the_old_env():
     pool = SnvPool(ENV_ID, num_envs=2, **kwargs)
     acts = actions(pool, 130, seed=2)
     a = _rollout(pool, acts, seed=0)
-    b = _old_rollout(2, acts, 0, **kwargs)
+    b = _old_rollout(acts, 0, **kwargs)
 
     def first(rollout):
         return next(
@@ -194,7 +153,7 @@ def test_constructor_arguments_match_the_old_env():
         )
 
     assert first(a) == first(b)
-    _assert_close(a[: first(b) + 1], b[: first(b) + 1])
+    assert_same_rollout(a[: first(b) + 1], b[: first(b) + 1], **CLOSE)
     pool.close()
 
 
@@ -281,20 +240,7 @@ def test_sampled_variation(names):
 def test_variation_space_keeps_the_swm_leaves():
     pool = SnvPool(ENV_ID, num_envs=1)
     old = legacy.RocketLandingEnv()
-    new_space, old_space = pool.variation_space, old.variation_space
-    assert isinstance(new_space, swm.spaces.Dict)
-    assert sorted(new_space.names()) == sorted(old_space.names())
-    for name in old_space.names():
-        a = swm.utils.get_in(new_space, name.split('.'))
-        b = swm.utils.get_in(old_space, name.split('.'))
-        assert isinstance(b, type(a)), name
-        np.testing.assert_array_equal(a.low, b.low, err_msg=name)
-        np.testing.assert_array_equal(a.high, b.high, err_msg=name)
-        assert a.dtype == b.dtype, name
-        assert a.shape == b.shape, name
-        np.testing.assert_array_equal(
-            a.init_value, np.asarray(b.init_value, dtype=b.dtype), name
-        )
+    assert_same_variation_space(pool.variation_space, old.variation_space)
     pool.close()
     old.close()
 
@@ -345,7 +291,6 @@ def test_frames_against_the_old_renderer():
 
 def test_dataset_evaluation_is_not_mapped():
     """stable-envs has no reset option for a full rocket start state."""
-
     dataset = FakeDataset(
         lambda e, t: {'observation': np.zeros(30)}, action_shape=(7,)
     )
@@ -367,15 +312,10 @@ def test_old_import_paths():
     from stable_worldmodel.envs.snv import SnvEnv
     from stable_worldmodel.policy import RocketLandingExpert
 
-    with warnings.catch_warnings():
-        warnings.simplefilter('ignore', DeprecationWarning)
-        from stable_worldmodel.envs.rocket_landing import (
-            expert_policy,
-            pyflyt_rocketlanding,
+    for name in ('expert_policy', 'pyflyt_rocketlanding'):
+        assert_deprecated_module(
+            f'stable_worldmodel.envs.rocket_landing.{name}'
         )
-    for module in (expert_policy, pyflyt_rocketlanding):
-        with pytest.warns(DeprecationWarning, match='deprecated'):
-            importlib.reload(module)
     assert package.ExpertPolicy is RocketLandingExpert
     env = package.RocketLandingEnv(agent_hz=20)
     assert isinstance(env, SnvEnv)

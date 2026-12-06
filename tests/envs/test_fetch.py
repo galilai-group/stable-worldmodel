@@ -9,7 +9,6 @@ render of each step changed the next PickAndPlace step of
 Gymnasium-Robotics).
 """
 
-import importlib
 import warnings
 
 import gymnasium as gym
@@ -21,14 +20,30 @@ from stable_worldmodel.envs.snv import RECORDS
 from stable_worldmodel.envs.snv import fetch as snv_fetch
 from stable_worldmodel.envs.snv.fetch import DEFAULT_VARIATIONS
 from stable_worldmodel.policy import RandomPolicy
-from stable_worldmodel.world import EnvPool, SnvPool
+from stable_worldmodel.world import SnvPool
 
 pytest.importorskip('gymnasium_robotics')
 
 import mujoco  # noqa: E402
 from PIL import Image  # noqa: E402
 
-from ._snv import FakeDataset, actions, lockstep, mse  # noqa: E402
+from ._snv import (  # noqa: E402
+    FakeDataset,
+    actions,
+    assert_deprecated_module,
+    assert_same_columns,
+    assert_same_info,
+    assert_same_rollout,
+    assert_same_variation_space,
+    gym_lockstep,
+    lockstep,
+    mse,
+    old_id,
+    old_rollout,
+    pair,
+    random_step,
+    rollout,
+)
 from .legacy import fetch as legacy  # noqa: E402
 
 TASKS = ('Reach', 'Push', 'Slide', 'PickAndPlace')
@@ -48,13 +63,6 @@ COLORS = {
 FRAME_MSE = 25.0
 
 
-def _same(a, b, tolerance=None, err_msg=''):
-    if tolerance:
-        np.testing.assert_allclose(a, b, err_msg=err_msg, **tolerance)
-    else:
-        np.testing.assert_array_equal(a, b, err_msg=err_msg)
-
-
 def _task(env_id):
     return next(t for t in TASKS if f'Fetch{t}' in env_id)
 
@@ -67,23 +75,7 @@ def _old_kwargs(env_id):
 
 
 def _old_id(env_id):
-    old = env_id.replace('swm/', 'swm-test/Old')
-    if old not in gym.registry:
-        gym.register(
-            id=old,
-            entry_point=legacy.FetchWrapper,
-            kwargs=_old_kwargs(env_id),
-        )
-    return old
-
-
-def _pair(env_id, num_envs=2, **kwargs):
-    new = swm.World(env_id, num_envs=num_envs, image_shape=(32, 32), **kwargs)
-    old = swm.World(
-        _old_id(env_id), num_envs=num_envs, image_shape=(32, 32), **kwargs
-    )
-    assert isinstance(new.envs, SnvPool) and isinstance(old.envs, EnvPool)
-    return new, old
+    return old_id(env_id, legacy.FetchWrapper, **_old_kwargs(env_id))
 
 
 def _keys(env_id):
@@ -92,62 +84,24 @@ def _keys(env_id):
     return ('observation', 'state', 'proprio', 'goal_state')
 
 
-def _rollout(pool, actions, keys, **reset):
-    _, infos = pool.reset(**reset)
-    out = [{k: np.copy(infos[k]) for k in keys}]
-    for action in actions:
-        _, reward, terminated, truncated, infos = pool.step(action)
-        out.append(
-            {
-                **{k: np.copy(infos[k]) for k in keys},
-                'reward': reward.copy(),
-                'terminated': terminated.copy(),
-                'truncated': truncated.copy(),
-            }
-        )
-    return out
-
-
-def _old_rollout(env_id, num_envs, actions, keys, seed, **kwargs):
-    """``_rollout`` of one old env per row, made with seed ``seed + i``."""
+def _old_rollout(env_id, num_envs, acts, keys, seed):
+    """:func:`old_rollout` of ``num_envs`` old envs, with float32 rewards."""
     envs = [
-        legacy.FetchWrapper(**_old_kwargs(env_id), **kwargs)
-        for _ in range(num_envs)
+        legacy.FetchWrapper(**_old_kwargs(env_id)) for _ in range(num_envs)
     ]
 
     def columns(obs, info):
-        if isinstance(obs, dict):
-            values = {**obs, **info}
-        else:
-            values = {'observation': obs, **info}
+        if not isinstance(obs, dict):
+            obs = {'observation': obs}
+        values = {**obs, **info}
         return {k: values[k] for k in keys}
 
-    def stack(rows):
-        return {k: np.stack([r[k] for r in rows])[:, None] for k in keys}
-
-    out = [
-        stack([columns(*e.reset(seed=seed + i)) for i, e in enumerate(envs)])
-    ]
-    for action in actions:
-        steps = [e.step(a) for e, a in zip(envs, action)]
-        out.append(
-            {
-                **stack([columns(s[0], s[4]) for s in steps]),
-                'reward': np.array([s[1] for s in steps], np.float32),
-                'terminated': np.array([s[2] for s in steps]),
-                'truncated': np.array([s[3] for s in steps]),
-            }
-        )
+    out = old_rollout(envs, acts, columns, seed)
     for env in envs:
         env.close()
+    for step in out[1:]:
+        step['reward'] = step['reward'].astype(np.float32)
     return out
-
-
-def _assert_same_rollout(new, old, **tolerance):
-    assert len(new) == len(old)
-    for t, (a, b) in enumerate(zip(new, old)):
-        for key in b:
-            _same(a[key], b[key], tolerance, f'{key} {t}')
 
 
 def _write(old, pool, i):
@@ -261,34 +215,16 @@ def test_same_state_rollout_matches_the_old_env(env_id):
 def test_gym_make_matches_the_old_env(env_id):
     env = gym.make(env_id)
     old = gym.make(_old_id(env_id))
-    assert env.observation_space == old.observation_space
-    assert env.action_space == old.action_space
-    obs, info = env.reset(seed=3)
-    old_obs, old_info = old.reset(seed=3)
-    np.testing.assert_equal(obs, old_obs)
-    assert set(info) == set(old_info)
-    for action in actions(env, 60, seed=1):
-        obs, reward, terminated, truncated, info = env.step(action)
-        old_obs, old_reward, old_terminated, old_truncated, old_info = (
-            old.step(action)
-        )
-        if isinstance(obs, dict):
-            for key, value in old_obs.items():
-                _same(obs[key], value, err_msg=key)
-        else:
-            _same(obs, old_obs)
-        assert reward == old_reward
-        assert (terminated, truncated) == (old_terminated, old_truncated)
-        assert set(info) == set(old_info)
-        for key, value in old_info.items():
-            assert type(info[key]) is type(value), key
-            if isinstance(value, np.ndarray):
-                _same(info[key], value, err_msg=key)
-            else:
-                assert info[key] == value, key
-        if terminated or truncated:
+    for t, out, old_out in gym_lockstep(env, old, actions(env, 60, seed=1)):
+        np.testing.assert_equal(out[0], old_out[0])
+        if t == 0:
+            assert set(out[1]) == set(old_out[1])
+            continue
+        assert out[1:4] == old_out[1:4]
+        assert_same_info(out[4], old_out[4])
+        if out[2] or out[3]:
             break
-    assert truncated
+    assert out[3]
     assert env.render().shape == (224, 224, 3)
     env.close()
     old.close()
@@ -296,18 +232,8 @@ def test_gym_make_matches_the_old_env(env_id):
 
 @pytest.mark.parametrize('env_id', IDS)
 def test_info_columns_match_the_old_env(env_id):
-    new, old = _pair(env_id)
-    for world in (new, old):
-        world.set_policy(RandomPolicy(seed=0))
-        world.envs.reset(seed=0)
-        world.infos = world.envs.step(world.policy.get_action(None))[-1]
-    assert set(new.infos) == set(old.infos)
-    for key in old.infos:
-        if key == 'env_name':
-            assert new.infos[key] == old.infos[key]
-            continue
-        assert np.shape(new.infos[key]) == np.shape(old.infos[key]), key
-        assert new.infos[key].dtype == old.infos[key].dtype, key
+    new, old = pair(env_id, _old_id(env_id))
+    assert_same_columns(random_step(new), random_step(old))
     new.close()
     old.close()
 
@@ -317,8 +243,8 @@ def test_rollouts_match_the_old_env(env_id):
     world = swm.World(env_id, num_envs=3, image_shape=(32, 32))
     acts = actions(world.envs, 50)
     keys = _keys(env_id)
-    new = _rollout(world.envs, acts, keys, seed=5)
-    _assert_same_rollout(new, _old_rollout(env_id, 3, acts, keys, 5))
+    new = rollout(world.envs, acts, keys, seed=5)
+    assert_same_rollout(new, _old_rollout(env_id, 3, acts, keys, 5))
     assert new[-1]['truncated'].all()
     world.close()
 
@@ -353,13 +279,13 @@ LOOK_VALUES = {
 def test_set_values_read_back(env_id, values):
     """Set values give the old rollouts and read back from the pool and
     from the ``gym.make`` variation space."""
-    new, old = _pair(env_id)
+    new, old = pair(env_id, _old_id(env_id))
     options = {'variation_values': values}
     acts = actions(new.envs, 30, seed=2)
     keys = _keys(env_id)
-    _assert_same_rollout(
-        _rollout(new.envs, acts, keys, seed=1, options=options),
-        _rollout(old.envs, acts, keys, seed=1, options=options),
+    assert_same_rollout(
+        rollout(new.envs, acts, keys, seed=1, options=options),
+        rollout(old.envs, acts, keys, seed=1, options=options),
     )
     read = new.envs.variation_values()
     new.close()
@@ -381,12 +307,12 @@ def test_set_values_read_back(env_id, values):
 def test_init_value_mass_matches_the_old_env():
     env_id = 'swm/FetchPushDense-v3'
     mass = {'block.mass': np.array([7.5])}
-    new, old = _pair(env_id, init_value=mass)
+    new, old = pair(env_id, _old_id(env_id), init_value=mass)
     acts = actions(new.envs, 50, seed=3)
     keys = _keys(env_id)
-    _assert_same_rollout(
-        _rollout(new.envs, acts, keys, seed=4),
-        _rollout(old.envs, acts, keys, seed=4),
+    assert_same_rollout(
+        rollout(new.envs, acts, keys, seed=4),
+        rollout(old.envs, acts, keys, seed=4),
         rtol=1e-9,
         atol=1e-9,
     )
@@ -443,19 +369,7 @@ def test_mass_per_reset_value():
 def test_variation_space_keeps_the_swm_leaves(env_id):
     pool = SnvPool(env_id, num_envs=1)
     old = legacy.FetchWrapper(**_old_kwargs(env_id))
-    new_space, old_space = pool.variation_space, old.variation_space
-    assert isinstance(new_space, swm.spaces.Dict)
-    assert sorted(new_space.names()) == sorted(old_space.names())
-    for name in old_space.names():
-        a = swm.utils.get_in(new_space, name.split('.'))
-        b = swm.utils.get_in(old_space, name.split('.'))
-        assert type(a) is type(b), name
-        if hasattr(b, 'low'):
-            np.testing.assert_array_equal(a.low, b.low, err_msg=name)
-            np.testing.assert_array_equal(a.high, b.high, err_msg=name)
-            assert a.dtype == b.dtype, name
-            assert a.shape == b.shape, name
-        np.testing.assert_array_equal(a.init_value, b.init_value, name)
+    assert_same_variation_space(pool.variation_space, old.variation_space)
     pool.close()
     old.close()
 
@@ -588,9 +502,9 @@ def test_env_id_and_flatten_arguments(env_id, kwargs, like):
     assert pool.variation_space.names() == reference.variation_space.names()
     acts = actions(pool, 10)
     keys = _keys(like)
-    _assert_same_rollout(
-        _rollout(pool, acts, keys, seed=0),
-        _rollout(reference, acts, keys, seed=0),
+    assert_same_rollout(
+        rollout(pool, acts, keys, seed=0),
+        rollout(reference, acts, keys, seed=0),
     )
     pool.close()
     reference.close()
@@ -849,11 +763,7 @@ def test_old_import_paths():
     import stable_worldmodel.envs.gymnasium_robotics as package
     from stable_worldmodel.envs.snv import SnvEnv
 
-    with warnings.catch_warnings():
-        warnings.simplefilter('ignore', DeprecationWarning)
-        from stable_worldmodel.envs.gymnasium_robotics import fetch
-    with pytest.warns(DeprecationWarning, match='deprecated'):
-        importlib.reload(fetch)
+    assert_deprecated_module('stable_worldmodel.envs.gymnasium_robotics.fetch')
     assert package.DEFAULT_VARIATIONS == DEFAULT_VARIATIONS
     with pytest.warns(DeprecationWarning, match='FetchWrapper'):
         env = package.FetchWrapper('FetchPushDense-v4', flatten=False)
