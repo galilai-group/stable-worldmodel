@@ -7,7 +7,6 @@ from the same state.
 """
 
 import functools
-import importlib
 import warnings
 
 import gymnasium as gym
@@ -18,9 +17,20 @@ import torch
 import stable_worldmodel as swm
 from stable_worldmodel.policy import PiecewiseExpert, RandomPolicy
 from stable_worldmodel.utils import get_in
-from stable_worldmodel.world import EnvPool, SnvPool
+from stable_worldmodel.world import SnvPool
 
-from ._snv import FakeDataset, lockstep, mse
+from ._snv import (
+    FakeDataset,
+    assert_deprecated_module,
+    assert_same_columns,
+    assert_same_info,
+    gym_lockstep,
+    lockstep,
+    mse,
+    old_id,
+    pair,
+    random_step,
+)
 from .legacy.piecewise_env import PiecewiseEnv
 from .legacy.simple_point_maze_env import SimplePointMazeEnv
 
@@ -38,14 +48,6 @@ FRAME_MSE = {MAZE: 4.0, PIECEWISE: 0.01}
 # Drawn walls can touch the left edge of the arena, where stable-envs and
 # Matplotlib fill one pixel column differently. Measured 5.1.
 DRAWN_WALLS_FRAME_MSE = 8.0
-
-
-def _old_id(env_id):
-    """A Gymnasium id of the SWM implementation of ``env_id``."""
-    old = env_id.replace('swm/', 'swm-test/Old')
-    if old not in gym.registry:
-        gym.register(id=old, entry_point=OLD[env_id])
-    return old
 
 
 def _old_envs(env_id, n, seed, options=None, **kwargs):
@@ -233,21 +235,10 @@ def test_settings_rollout_matches_the_old_env(env_id, kwargs, options, aim):
 @pytest.mark.parametrize('env_id', IDS)
 @pytest.mark.parametrize('options', [None, {'variation': ['all']}])
 def test_info_columns_match_the_old_env(env_id, options):
-    new = swm.World(env_id, num_envs=2, image_shape=(32, 32))
-    old = swm.World(_old_id(env_id), num_envs=2, image_shape=(32, 32))
-    assert isinstance(old.envs, EnvPool)
-    for world in (new, old):
-        world.set_policy(RandomPolicy(seed=0))
-        world.reset(seed=0, options=options)
-        world.infos = world.envs.step(world.policy.get_action(world.infos))[-1]
-    assert set(new.infos) == set(old.infos)
-    for key in old.infos:
-        if key == 'env_name':
-            assert new.infos[key] == old.infos[key]
-            continue
-        a, b = np.asarray(new.infos[key]), np.asarray(old.infos[key])
-        assert a.shape == b.shape, key
-        assert a.dtype == b.dtype, (key, a.dtype, b.dtype)
+    new, old = pair(env_id, old_id(env_id, OLD[env_id]))
+    assert_same_columns(
+        random_step(new, options=options), random_step(old, options=options)
+    )
     new.close()
     old.close()
 
@@ -296,7 +287,9 @@ SAMPLED = {
 def test_sampled_variation_matches_the_old_env(env_id, names):
     n = 3
     new = swm.World(env_id, num_envs=n, image_shape=(16, 16))
-    old = swm.World(_old_id(env_id), num_envs=n, image_shape=(16, 16))
+    old = swm.World(
+        old_id(env_id, OLD[env_id]), num_envs=n, image_shape=(16, 16)
+    )
     for world in (new, old):
         world.reset(seed=7, options={'variation': names})
     with warnings.catch_warnings():
@@ -332,28 +325,6 @@ def test_sampled_variation_matches_the_old_env(env_id, names):
         )
     new.close()
     old.close()
-
-
-def test_piecewise_reset_columns_equal_the_stable_envs_outputs():
-    """The reset row of the observation and of ``distance_to_target``
-    copies the stable-envs task outputs, which stable-envs gives for a
-    State only in a step; this checks the copy against them."""
-    pool = SnvPool(PIECEWISE, num_envs=8)
-    for seed in range(4):
-        _, infos = pool.reset(seed=seed, options={'variation': ['all']})
-        out = pool.env._outputs(pool.env.get_state())
-        np.testing.assert_array_equal(
-            infos['observation'][:, 0], out['observation'].numpy()
-        )
-        np.testing.assert_array_equal(
-            infos['distance_to_target'][:, 0],
-            out['info', 'distance_to_target'].numpy(),
-        )
-        for key in ('proprio', 'state', 'goal_state'):
-            np.testing.assert_array_equal(
-                infos[key][:, 0], out['info', key].numpy(), err_msg=key
-            )
-    pool.close()
 
 
 @pytest.mark.parametrize('env_id', IDS)
@@ -592,21 +563,16 @@ def test_maze_variation_values_and_scalar_shapes():
 @pytest.mark.parametrize('env_id', IDS)
 def test_gym_make_matches_the_old_env(env_id):
     env = gym.make(env_id)
-    old = gym.make(_old_id(env_id), render_mode='rgb_array')
-    obs, info = env.reset(seed=4)
-    old_obs, old_info = old.reset(seed=4)
-    assert env.observation_space.contains(obs)
-    np.testing.assert_allclose(obs, np.asarray(old_obs), atol=1e-5)
-    assert set(info) == set(old_info)
-    for key in old_info:
-        assert np.shape(info[key]) == np.shape(old_info[key]), key
-    action = np.full(2, 0.1, np.float32)
-    obs, reward, terminated, truncated, info = env.step(action)
-    old_obs, old_reward, *_, old_info = old.step(action)
-    np.testing.assert_allclose(obs, np.asarray(old_obs), atol=1e-5)
-    assert set(info) == set(old_info)
-    assert isinstance(reward, float) and isinstance(terminated, bool)
-    assert reward == pytest.approx(old_reward)
+    old = gym.make(old_id(env_id, OLD[env_id]), render_mode='rgb_array')
+    steps = [np.full(2, 0.1, np.float32)]
+    run = gym_lockstep(env, old, steps, seed=4, spaces=False)
+    for t, out, old_out in run:
+        assert env.observation_space.contains(out[0])
+        np.testing.assert_allclose(out[0], np.asarray(old_out[0]), atol=1e-5)
+        assert_same_info(out[-1], old_out[-1], values=False)
+        if t:
+            assert isinstance(out[1], float) and isinstance(out[2], bool)
+            assert out[1] == pytest.approx(old_out[1])
     assert env.render().shape == (NATIVE[env_id], NATIVE[env_id], 3)
     env.close()
     old.close()
@@ -670,7 +636,7 @@ def test_dataset_evaluation_with_several_envs(env_id):
         if env_id == MAZE:
             seen['goal'] = world.envs.variation_values()['goal.position']
         else:
-            seen['goal'] = world.infos['goal_state'][:, 0].copy()
+            seen['goal'] = world.infos['goal_state'][:, 0]
         seen['goal'] = seen['goal'].copy()
 
     world.reset = spy
@@ -707,11 +673,7 @@ def test_dataset_evaluation_with_several_envs(env_id):
     ],
 )
 def test_old_env_modules_are_deprecated_shims(module, name, env_id):
-    with warnings.catch_warnings():
-        warnings.simplefilter('ignore', DeprecationWarning)
-        shim = importlib.import_module(module)
-    with pytest.warns(DeprecationWarning, match='deprecated'):
-        importlib.reload(shim)
+    shim = assert_deprecated_module(module)
     with pytest.warns(DeprecationWarning, match=name):
         env = getattr(shim, name)(render_mode='rgb_array')
     new = gym.make(env_id)
@@ -747,9 +709,5 @@ def test_old_env_classes_take_the_old_positional_arguments():
 
 
 def test_old_expert_import_path():
-    with warnings.catch_warnings():
-        warnings.simplefilter('ignore', DeprecationWarning)
-        from stable_worldmodel.envs.piecewise import expert_policy
-    with pytest.warns(DeprecationWarning, match='deprecated'):
-        importlib.reload(expert_policy)
-    assert expert_policy.ExpertPolicy is PiecewiseExpert
+    module = 'stable_worldmodel.envs.piecewise.expert_policy'
+    assert assert_deprecated_module(module).ExpertPolicy is PiecewiseExpert

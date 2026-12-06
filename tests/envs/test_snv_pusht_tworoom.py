@@ -373,21 +373,28 @@ def test_old_import_paths():
     assert isinstance(RECORDS['swm/PushT-v1'], Record)
 
 
-def test_two_room_reset_columns_equal_the_stable_envs_outputs():
-    """The reset row of the observation and of ``distance_to_target``
-    copies the stable-envs task outputs, which stable-envs gives for a
-    State only in a step; this checks the copy against them."""
-    pool = SnvPool('swm/TwoRoom-v1', num_envs=8)
+@pytest.mark.parametrize(
+    'env_id, keys',
+    [
+        ('swm/TwoRoom-v1', ()),
+        ('swm/Piecewise-v0', ('proprio', 'state', 'goal_state')),
+    ],
+)
+def test_reset_columns_equal_the_stable_envs_outputs(env_id, keys):
+    """The reset row of the observation and of the info columns copies
+    the stable-envs task outputs, which stable-envs gives for a State only
+    in a step; this checks the copy against them."""
+    pool = SnvPool(env_id, num_envs=8)
     for seed in range(4):
         _, infos = pool.reset(seed=seed, options={'variation': ['all']})
         out = pool.env._outputs(pool.env.get_state())
         np.testing.assert_array_equal(
             infos['observation'][:, 0], out['observation'].numpy()
         )
-        np.testing.assert_array_equal(
-            infos['distance_to_target'][:, 0],
-            out['info', 'distance_to_target'].numpy(),
-        )
+        for key in ('distance_to_target', *keys):
+            np.testing.assert_array_equal(
+                infos[key][:, 0], out['info', key].numpy(), err_msg=key
+            )
     pool.close()
 
 
