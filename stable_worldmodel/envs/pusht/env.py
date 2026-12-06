@@ -1,15 +1,8 @@
-"""Deprecated: make PushT with ``gym.make('swm/PushT-v1')``.
+"""Deprecated: make ``swm/PushT-v1`` with ``gym.make``."""
 
-``swm/PushT-v1`` runs on stable-envs. ``PushT`` makes the same env as
-``gym.make`` for one release and takes the arguments of the old class.
-"""
+from stable_worldmodel.envs.snv import deprecated_env, deprecated_module
 
-from stable_worldmodel.envs.snv.env import deprecated_env, deprecated_module
-
-deprecated_module(
-    'stable_worldmodel.envs.pusht.env',
-    "make the env with gym.make('swm/PushT-v1')",
-)
+deprecated_module(__name__, "make the env with gym.make('swm/PushT-v1')")
 
 PushT = deprecated_env(
     'swm/PushT-v1',
