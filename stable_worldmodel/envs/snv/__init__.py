@@ -33,7 +33,6 @@ from stable_worldmodel.envs.snv.env import (
 )
 
 RECORDS: dict[str, Record] = {**pusht.RECORDS, **nav.RECORDS}
-"""``swm/*`` id -> record, for the ids that run on stable-envs."""
 
 __all__ = [
     'NO_DATASET_MAPPING',
