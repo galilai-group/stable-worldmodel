@@ -18,9 +18,9 @@ Three environment families are available:
 - **Scene**: Complex scene with cubes, buttons, a drawer, and a window
 - **Maze**: 2D maze navigation with point-mass, ant, or humanoid agents
 
-The three ids run on [stable-envs](https://github.com/galilai-group/stable-envs). It keeps the physics, tasks, rewards and info of OGBench. It steps all the envs of a `World` as one batch. Install them with the `ogbench` extra (`pip install 'stable-worldmodel[ogbench]'`). This extra needs MuJoCo 3.17, so you cannot install it together with the `env` extra. This install split is provisional.
+The three ids run on [stable-envs](https://github.com/galilai-group/stable-envs). It keeps the physics, tasks, rewards and info of OGBench. It steps all the envs of a `World` as one batch. Install them with the `ogbench` extra (`pip install 'stable-worldmodel[ogbench]'`). This extra needs MuJoCo 3.17, so you cannot install it together with the `env` extra.
 
-These settings are not available yet, and raise `NotImplementedError`:
+These settings raise `NotImplementedError`:
 
 - Cube `env_type` other than `'single'`, and `multiview=True`.
 - The Cube and Scene variation leaves `cube.start_position`, `cube.start_yaw`, `cube.goal_position` and `cube.goal_yaw`. They stay in `variation_space`, but a reset or an `init_value` that names them raises the error. `'all'` and the `cube` group do not draw them. The cube start and the target come from OGBench's own draws.
@@ -68,7 +68,7 @@ Manipulation tasks involving 1-8 colored cubes that must be moved to target posi
 |------------|-------|
 | `single` | 1 |
 
-The OGBench cells with 2, 3, 4 or 8 cubes (`double`, `triple`, `quadruple`, `octuple`) are not available yet.
+The OGBench cells with 2, 3, 4 or 8 cubes (`double`, `triple`, `quadruple`, `octuple`) are not available.
 
 ### Info Dictionary
 
@@ -208,7 +208,7 @@ world = swm.World(
 
 | `maze_type` | Description |
 |-------------|-------------|
-| `arena` | Open arena with no walls (not available yet) |
+| `arena` | Open arena with no walls (not available) |
 | `medium` | Medium-sized maze |
 | `large` | Large maze (default) |
 | `giant` | Very large maze |
@@ -219,7 +219,7 @@ world = swm.World(
 | `maze_env_type` | Description |
 |-----------------|-------------|
 | `maze` | Navigate agent to goal position |
-| `ball` | Push a ball to the goal position (not available yet) |
+| `ball` | Push a ball to the goal position (not available) |
 
 ### Variation Space
 
