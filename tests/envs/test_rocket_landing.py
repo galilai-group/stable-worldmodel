@@ -33,7 +33,6 @@ from ._snv import (  # noqa: E402
     assert_same_columns,
     assert_same_info,
     assert_same_rollout,
-    assert_same_variation_space,
     gym_lockstep,
     mse,
     old_id,
@@ -237,7 +236,20 @@ def test_sampled_variation(names):
 def test_variation_space_keeps_the_swm_leaves():
     pool = SnvPool(ENV_ID, num_envs=1)
     old = legacy.RocketLandingEnv()
-    assert_same_variation_space(pool.variation_space, old.variation_space)
+    new_space, old_space = pool.variation_space, old.variation_space
+    assert isinstance(new_space, swm.spaces.Dict)
+    assert sorted(new_space.names()) == sorted(old_space.names())
+    for name in old_space.names():
+        a = swm.utils.get_in(new_space, name.split('.'))
+        b = swm.utils.get_in(old_space, name.split('.'))
+        # The old colour leaves are RGBBox, a Box subclass.
+        assert isinstance(b, type(a)), name
+        assert a.dtype == b.dtype and a.shape == b.shape, name
+        np.testing.assert_array_equal(a.low, b.low, err_msg=name)
+        np.testing.assert_array_equal(a.high, b.high, err_msg=name)
+        np.testing.assert_array_equal(
+            a.init_value, np.asarray(b.init_value, b.dtype), name
+        )
     pool.close()
     old.close()
 

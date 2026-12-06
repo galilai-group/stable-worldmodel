@@ -10,6 +10,7 @@ Gymnasium-Robotics).
 """
 
 import warnings
+from functools import partial
 
 import gymnasium as gym
 import numpy as np
@@ -75,7 +76,8 @@ def _old_kwargs(env_id):
 
 
 def _old_id(env_id):
-    return old_id(env_id, legacy.FetchWrapper, **_old_kwargs(env_id))
+    wrapper = partial(legacy.FetchWrapper, **_old_kwargs(env_id))
+    return old_id(env_id, wrapper)
 
 
 def _keys(env_id):
