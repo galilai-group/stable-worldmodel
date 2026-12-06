@@ -4,6 +4,16 @@ Make them with ``gym.make``, such as ``gym.make('swm/CartPoleControl-v1')``.
 The names of this package make the same env for one more release.
 """
 
+from stable_worldmodel.envs import lazy_exports
+
+_PARAMS = ('env_id', 'render_mode')
+"""Positional arguments of the old wrapper classes."""
+
+_USE = (
+    'make the classic-control ids with gym.make, such as '
+    "gym.make('swm/CartPoleControl-v1')"
+)
+
 _MODULES = {
     'GymControlWrapper': 'base',
     'CartPoleWrapper': 'cartpole',
@@ -13,28 +23,6 @@ _MODULES = {
     'PendulumWrapper': 'pendulum',
 }
 
-
-_PARAMS = ('env_id', 'render_mode')
-"""Positional arguments of the old wrapper classes."""
-
-
-def _deprecated(module: str) -> None:
-    from stable_worldmodel.envs.snv import deprecated_module
-
-    deprecated_module(
-        module,
-        'make the classic-control ids with gym.make, such as '
-        "gym.make('swm/CartPoleControl-v1')",
-    )
-
-
-def __getattr__(name):
-    if name in _MODULES:
-        import importlib
-
-        module = importlib.import_module(f'{__name__}.{_MODULES[name]}')
-        return getattr(module, name)
-    raise AttributeError(name)
-
+__getattr__ = lazy_exports(__name__, _MODULES)
 
 __all__ = list(_MODULES)

@@ -22,12 +22,14 @@ from stable_worldmodel.envs.snv.core import (
     Record,
     SwmHeld,
     VariationMap,
+    flat_cat,
     per_row,
+    swm_box,
 )
 
 
 def _columns(s, *names):
-    return torch.cat([s[n].reshape(-1, 1).double() for n in names], dim=1)
+    return flat_cat(*(s[n].double() for n in names))
 
 
 def _cartpole_obs(s):
@@ -97,26 +99,14 @@ that give each Gymnasium id."""
 
 
 def _u8(value):
-    """uint8 RGB of SWM RGB floats in [0, 1], as the SWM colour swap."""
+    """uint8 RGB of SWM RGB floats in [0, 1], rounded to the nearest value."""
     value = np.clip(np.asarray(value, np.float32), 0.0, 1.0)
     return (value * 255.0 + 0.5).astype(np.uint8)
 
 
 def _color(paths, low, high, default) -> Leaf:
-    space = _rgb_space(low, high, default)
+    space = swm_box(low, high, default, shape=(3,))
     return Leaf(space=space, path=paths, to_snv=_u8)
-
-
-def _rgb_space(low, high, default):
-    from stable_worldmodel import spaces as swm_spaces
-
-    return swm_spaces.Box(
-        low=low,
-        high=high,
-        shape=(3,),
-        dtype=np.float32,
-        init_value=np.asarray(default, np.float32),
-    )
 
 
 def _rgb(*values):
@@ -126,6 +116,9 @@ def _rgb(*values):
 _BG = (('background.color',), 0.6, 1.0, (1.0, 1.0, 1.0))
 _BLACK = (0.0, 0.0, 0.0)
 
+# SWM colour leaves: {leaf: (stable-envs colour leaves, low, high, default)}.
+# A leaf sets the parts of the scene that have its colour in the Gymnasium
+# frame.
 _COLORS = {
     'CartPole': {
         'visuals.bg': _BG,
@@ -155,9 +148,6 @@ _COLORS = {
     },
 }
 _COLORS['MountainCarContinuous'] = _COLORS['MountainCar']
-"""SWM colour leaves: ``{leaf: (stable-envs colour leaves, low, high,
-default)}``. A leaf sets the parts of the scene that had its colour in the
-Gymnasium frame, which the SWM env swapped after drawing."""
 
 
 class ClassicAdapter(Adapter):
@@ -177,16 +167,10 @@ class ClassicAdapter(Adapter):
     value (the Gymnasium observation): one value for every env or one per
     env. Pendulum and Acrobot angles come from their cosine and sine.
     ``low`` and ``high`` (and the Pendulum ``x_init`` and ``y_init``) go
-    to the Gymnasium reset, as before. stable-envs takes one value of
-    these options for every env; values that differ between the envs
-    raise ``NotImplementedError``.
-
-    ``variation_values`` keep their own precision, so a float64
-    ``physics.*`` value such as ``{'physics.g': [9.81]}`` gives the
-    trajectory of the SWM env.
+    to the Gymnasium reset. stable-envs takes one value of these options
+    for every env; values that differ between the envs raise
+    ``NotImplementedError``.
     """
-
-    dataset_callables = frozenset()
 
     def make_variation(self) -> VariationMap:
         colors = {

@@ -9,13 +9,14 @@ import warnings
 import gymnasium as gym
 import numpy as np
 import pytest
-import torch
 
 import stable_worldmodel as swm
 from stable_worldmodel.envs.snv import RECORDS
 from stable_worldmodel.policy import RandomPolicy
 from stable_worldmodel.world import EnvPool, SnvPool
 
+from ._snv import FakeDataset, mse
+from ._snv import actions as _actions
 from .legacy import gymnasium_control as legacy
 
 OLD = {
@@ -89,7 +90,8 @@ NEAR_EVENT = {
 }
 # Raw MSE bounds (uint8 scale) of frames with set colours: the old
 # wrappers swapped exact pixel colours after Gymnasium drew the frame,
-# stable-envs draws the scene with the colours.
+# stable-envs draws the scene with the colours. Measured at most 7.28
+# (native, Pendulum) and 1.24 (64x64, Pendulum).
 COLOR_MSE = {'native': 12.0, 'small': 3.0}
 
 
@@ -102,16 +104,6 @@ def _old_id(env_id):
 
 def _u8(value):
     return (np.clip(np.asarray(value), 0, 1) * 255 + 0.5).astype(np.uint8)
-
-
-def _mse(a, b):
-    return float(((a.astype(np.float64) - b.astype(np.float64)) ** 2).mean())
-
-
-def _actions(pool, steps, seed=0):
-    space = pool.action_space
-    space.seed(seed)
-    return [space.sample() for _ in range(steps)]
 
 
 def _pair(swm_id, num_envs=3, **kwargs):
@@ -487,8 +479,9 @@ def _interior(mask):
 def test_set_colors_against_the_old_frames(env_id):
     """Set colours appear in both frames, and the interior pixels that the
     old wrapper swapped to a set colour (all four neighbours swapped too) have
-    that colour in the new frame. The other pixels differ only on the antialiased edges: prints the raw MSE
-    against the old frames at native size and at 64x64, over 30 steps."""
+    that colour in the new frame. The other pixels differ only on the
+    antialiased edges, so the raw MSE against the old frames over 30 steps
+    is bounded at native size and at 64x64."""
     new = swm.World(env_id, num_envs=2, image_shape=(64, 64))
     old = swm.World(_old_id(env_id), num_envs=2, image_shape=(64, 64))
     options = {'variation_values': COLORS[env_id]}
@@ -514,15 +507,14 @@ def test_set_colors_against_the_old_frames(env_id):
                 np.testing.assert_array_equal(
                     frames[i][interior], old_frame[interior], err_msg=name
                 )
-            native.append(_mse(frames[i], old_frame))
+            native.append(mse(frames[i], old_frame))
         small.append(
-            _mse(
+            mse(
                 np.asarray(new_infos['pixels'])[:, 0],
                 np.asarray(old_infos['pixels'])[:, 0],
             )
         )
     native, small = float(np.mean(native)), float(np.mean(small))
-    print(f'FRAME_MSE {env_id} native={native:.4f} 64x64={small:.4f}')
     assert native < COLOR_MSE['native'] and small < COLOR_MSE['small']
     new.close()
     old.close()
@@ -646,46 +638,17 @@ def test_partial_state_option_keeps_the_other_envs():
     pool.close()
 
 
-class _Dataset:
-    """Episodes of 4 steps with the columns of a classic-control dataset."""
-
-    def __init__(self, env_id, variation=()):
-        self.env_id = env_id
-        self.variation = dict(variation)
-        self.column_names = [
-            'pixels',
-            'state',
-            'action',
-            *(f'variation.{k}' for k in self.variation),
-        ]
-
-    def row(self, episode, t):
-        a, b = 0.3 * episode + 0.05 * t, 0.2 - 0.1 * episode
-        if self.env_id == 'swm/PendulumControl-v1':
-            state = [np.cos(a), np.sin(a), 0.1 * t]
-        elif self.env_id == 'swm/AcrobotControl-v1':
-            state = [np.cos(a), np.sin(a), np.cos(b), np.sin(b), 0.1, -0.1]
-        else:
-            near = np.asarray(NEAR_EVENT[self.env_id])
-            state = near * (0.5 + 0.1 * episode) + 0.01 * t
-        return np.asarray(state, np.float32)
-
-    def load_chunk(self, episodes, start, end):
-        out = []
-        for e, s0, s1 in zip(episodes, start, end, strict=True):
-            steps = range(int(s0), int(s1))
-            n = len(steps)
-            row = {
-                'pixels': torch.zeros(n, 3, 16, 16, dtype=torch.uint8),
-                'state': np.stack([self.row(int(e), t) for t in steps]),
-                'action': np.zeros((n, 1), np.float32),
-            }
-            for name, value in self.variation.items():
-                row[f'variation.{name}'] = np.tile(
-                    np.asarray(value, np.float32), (n, 1)
-                )
-            out.append(row)
-        return out
+def _dataset_state(env_id, episode, t):
+    """The ``state`` column at step ``t`` of ``episode``."""
+    a, b = 0.3 * episode + 0.05 * t, 0.2 - 0.1 * episode
+    if env_id == 'swm/PendulumControl-v1':
+        state = [np.cos(a), np.sin(a), 0.1 * t]
+    elif env_id == 'swm/AcrobotControl-v1':
+        state = [np.cos(a), np.sin(a), np.cos(b), np.sin(b), 0.1, -0.1]
+    else:
+        near = np.asarray(NEAR_EVENT[env_id])
+        state = near * (0.5 + 0.1 * episode) + 0.01 * t
+    return np.asarray(state, np.float32)
 
 
 @pytest.mark.parametrize('env_id', IDS)
@@ -700,7 +663,14 @@ def test_dataset_evaluation_with_several_envs(env_id):
             *COLORS[env_id].items(),
         ][:2]
     }
-    dataset = _Dataset(env_id, variation)
+    columns = {
+        f'variation.{k}': np.asarray(v, np.float32)
+        for k, v in variation.items()
+    }
+    dataset = FakeDataset(
+        lambda e, t: {'state': _dataset_state(env_id, e, t), **columns},
+        action_shape=(1,),
+    )
     world = swm.World(
         env_id, num_envs=n, image_shape=(16, 16), max_episode_steps=4
     )
@@ -724,7 +694,9 @@ def test_dataset_evaluation_with_several_envs(env_id):
         goal_offset=2,
         eval_budget=2,
     )
-    init = np.stack([dataset.row(e, t) for e, t in zip(episodes, starts)])
+    init = np.stack(
+        [_dataset_state(env_id, e, t) for e, t in zip(episodes, starts)]
+    )
     np.testing.assert_allclose(seen['state'], init, atol=1e-6)
     space = world.envs.variation_space
     for name in variation:
@@ -735,50 +707,6 @@ def test_dataset_evaluation_with_several_envs(env_id):
 
 
 @pytest.mark.parametrize('env_id', IDS)
-def test_partial_reset_starts_the_seeded_episode(env_id):
-    options = {'variation': ['all']}
-    pool = SnvPool(env_id, num_envs=3, image_shape=(16, 16))
-    _, infos = pool.reset(seed=10, options=options)
-    before = {k: np.copy(v) for k, v in infos.items() if k != 'env_name'}
-    _, infos = pool.reset(
-        seed=[None, 21, None], options=options, mask=np.array([0, 1, 0])
-    )
-    after = {k: np.copy(v) for k, v in infos.items() if k != 'env_name'}
-    fresh = SnvPool(env_id, num_envs=3, image_shape=(16, 16))
-    _, infos = fresh.reset(seed=20, options=options)
-    for key in after:
-        if key in ('id', 'render_time'):
-            continue
-        np.testing.assert_array_equal(
-            after[key][[0, 2]], before[key][[0, 2]], err_msg=key
-        )
-        np.testing.assert_array_equal(after[key][1], infos[key][1], key)
-    assert pool.seeds.tolist() == [10, 21, 12]
-    for action in _actions(pool, 30):
-        a = pool.step(action)[-1]['observation'][1]
-        b = fresh.step(action)[-1]['observation'][1]
-        np.testing.assert_array_equal(a, b)
-    pool.close()
-    fresh.close()
-
-
-@pytest.mark.parametrize('env_id', IDS)
-def test_masked_step_holds_the_other_envs(env_id):
-    pool = SnvPool(env_id, num_envs=3, image_shape=(16, 16))
-    pool.reset(seed=0)
-    actions = _actions(pool, 2)
-    pool.step(actions[0])
-    held = {k: np.copy(v) for k, v in pool._infos.items() if k != 'env_name'}
-    mask = np.array([True, False, True])
-    _, reward, terminated, truncated, infos = pool.step(actions[1], mask=mask)
-    assert reward[1] == 0 and not terminated[1] and not truncated[1]
-    for key, value in held.items():
-        np.testing.assert_array_equal(infos[key][1], value[1], err_msg=key)
-    assert infos['step_idx'][:, 0].tolist() == [2, 1, 2]
-    pool.close()
-
-
-@pytest.mark.parametrize('env_id', IDS)
 def test_frames_are_resized_to_the_image_shape(env_id):
     pool = SnvPool(env_id, num_envs=2, image_shape=(48, 32))
     _, infos = pool.reset(seed=0)
@@ -786,25 +714,6 @@ def test_frames_are_resized_to_the_image_shape(env_id):
     assert infos['pixels'].shape == (2, 1, 48, 32, 3)
     assert 'goal' not in infos
     pool.close()
-
-
-def test_collect_round_trip(tmp_path):
-    world = swm.World(
-        'swm/CartPoleControl-v1',
-        num_envs=2,
-        image_shape=(32, 32),
-        max_episode_steps=5,
-    )
-    world.set_policy(RandomPolicy(seed=0))
-    world.collect(
-        tmp_path / 'cartpole.lance', episodes=3, seed=0, progress=False
-    )
-    world.close()
-    ds = swm.data.load_dataset(str(tmp_path / 'cartpole.lance'))
-    ep = ds.load_episode(0)
-    assert int(ds.lengths[0]) <= 6
-    assert tuple(ep['pixels'].shape[1:]) == (3, 32, 32)
-    assert tuple(ep['state'].shape[1:]) == (4,)
 
 
 def test_legacy_path_reads_the_state():

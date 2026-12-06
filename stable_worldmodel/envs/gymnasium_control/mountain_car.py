@@ -1,10 +1,10 @@
 """Deprecated: make ``swm/MountainCarControl-v0`` and
 ``swm/MountainCarContinuousControl-v0`` with ``gym.make``."""
 
-from stable_worldmodel.envs.gymnasium_control import _PARAMS, _deprecated
-from stable_worldmodel.envs.snv import deprecated_env
+from stable_worldmodel.envs.gymnasium_control import _PARAMS, _USE
+from stable_worldmodel.envs.snv import deprecated_env, deprecated_module
 
-_deprecated(__name__)
+deprecated_module(__name__, _USE)
 
 MountainCarWrapper = deprecated_env(
     'swm/MountainCarControl-v0', 'MountainCarWrapper', _PARAMS

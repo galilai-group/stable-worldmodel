@@ -8,7 +8,7 @@ external_links:
 
 ## Description
 
-The [Gymnasium classic-control envs](https://gymnasium.farama.org/environments/classic_control/) (CartPole, MountainCar, Acrobot, Pendulum), with a `variation_space` so physics constants (gravity, masses, lengths, torques, ...) and rendered colors can be resampled at every reset. They run on [stable-envs](https://github.com/galilai-group/stable-envs), which keeps Gymnasium's dynamics, rewards, time limits and frames and steps all the envs of a `World` as one batch. The constructor arguments of the Gymnasium envs (`sutton_barto_reward`, `g`, `goal_velocity`) and `env_id` (for example `'CartPole-v0'`) still apply.
+The [Gymnasium classic-control envs](https://gymnasium.farama.org/environments/classic_control/) (CartPole, MountainCar, Acrobot, Pendulum), with a `variation_space` so physics constants (gravity, masses, lengths, torques, ...) and rendered colors can be resampled at every reset. They run on [stable-envs](https://github.com/galilai-group/stable-envs). stable-envs keeps the Gymnasium dynamics, rewards, time limits and frames. It steps all the envs of a `World` as one batch. The constructor arguments of the Gymnasium envs (`sutton_barto_reward`, `g`, `goal_velocity`) and `env_id` (for example `'CartPole-v0'`) still apply.
 
 ```python
 import stable_worldmodel as swm
@@ -25,7 +25,7 @@ world = swm.World(
 world.reset(options={'variation': ['physics.gravity', 'visuals.cart']})
 ```
 
-The `state` reset option starts each env at a value of the `state` column (the Gymnasium observation). Give one value for all envs or one value for each env. For Pendulum and Acrobot, the angles come from their cosine and sine. `evaluate(dataset=...)` uses this option: each env starts at the `state` of its dataset row. As in earlier versions, `evaluate` does not restore the `variation.*` columns. The Gymnasium reset options `low` and `high` (and `x_init` and `y_init` for Pendulum) also apply. Give one value of these options for all envs.
+The `state` reset option starts each env at a value of the `state` column (the Gymnasium observation). Give one value for all envs or one value for each env. For Pendulum and Acrobot, the angles come from their cosine and sine. `evaluate(dataset=...)` uses this option: each env starts at the `state` of its dataset row. `evaluate` does not restore the `variation.*` columns. The Gymnasium reset options `low` and `high` (and `x_init` and `y_init` for Pendulum) also apply. Give one value of these options for all envs.
 
 ### Available Environments
 
