@@ -5,15 +5,21 @@ state into the old env before each step, and steps both with the same
 action, so each step compares one transition from the same state.
 """
 
+import warnings
+
 import gymnasium as gym
 import numpy as np
 import pytest
+import torch
 from PIL import Image
 
+import stable_worldmodel as swm
+from stable_worldmodel.envs import pusht, two_room
+from stable_worldmodel.envs.snv import RECORDS, Record, SnvEnv
 from stable_worldmodel.policy import PushTWeakPolicy, TwoRoomExpert
 from stable_worldmodel.world import SnvPool
 
-from ._snv import FakeDataset, lockstep, mse
+from ._snv import FakeDataset, assert_deprecated_module, lockstep, mse
 from .legacy.pusht import PushT as OldPushT
 from .legacy.two_room import TwoRoomEnv as OldTwoRoom
 
@@ -81,8 +87,6 @@ def _pusht_sync(old, pool, i):
 
 
 def _two_room_sync(old, pool, i):
-    import torch
-
     old.agent_position = torch.as_tensor(
         pool.state.agent.position[i].cpu().numpy(), dtype=torch.float32
     )
@@ -124,15 +128,9 @@ def _step_errors(env_id, infos, i, obs, info):
 
 
 def _rollout(env_id, pool, policy, steps, seed, absolute=False, **kwargs):
-    """Step ``pool`` and one old env per env from the same states.
-
-    Returns the largest error of each compared value, the number of steps
-    with a block contact (PushT) and the number of terminations.
-
-    A PushT row with a contact at reset keeps the Pymunk solver cache of the
-    old env's own reset, which the sync does not write, so its first step
-    is not compared numerically.
-    """
+    """Largest errors, contact steps and terminations of ``pool`` against
+    one old env per env. A PushT row with a contact at reset skips its first
+    step: the sync does not write the Pymunk solver cache."""
     policy.set_env(pool)
     _, infos = pool.reset(seed=seed)
     olds = _olds(env_id, pool, infos, **kwargs)
@@ -217,9 +215,8 @@ def test_pusht_absolute_action_space():
 
 @pytest.mark.parametrize('env_id', sorted(CASES))
 def test_frames_against_the_old_renderer(env_id):
-    """Frames of the same states: the old env takes the state of each new
-    env before each step (its bodies, not a reset, which would step the
-    Pymunk space once), both envs step, and the frames are compared."""
+    """The old env takes the bodies of each new env before each step; a
+    reset would step the Pymunk space."""
     _, sync, policy_cls = CASES[env_id]
     pool = SnvPool(env_id, num_envs=N, image_shape=(64, 64))
     policy = policy_cls(seed=1)
@@ -249,19 +246,22 @@ def test_resized_pixels_against_pil(env_id):
     pool.close()
 
 
-def test_pusht_settings_at_the_swm_defaults():
-    pool = SnvPool(
-        'swm/PushT-v1',
-        num_envs=1,
-        block_cog=None,
-        damping=None,
-        relative=True,
-        render_action=False,
-        with_target=True,
-        init_value=None,
-    )
-    pool.reset(seed=0)
-    pool.close()
+def test_pusht_swm_defaults_are_the_default_settings():
+    defaults = {
+        'block_cog': None,
+        'damping': None,
+        'relative': True,
+        'render_action': False,
+        'with_target': True,
+        'init_value': None,
+    }
+    infos = []
+    for kwargs in ({}, defaults):
+        pool = SnvPool('swm/PushT-v1', num_envs=1, **kwargs)
+        infos.append(pool.reset(seed=0)[1])
+        pool.close()
+    for key in ('state', 'goal_state', 'pixels'):
+        np.testing.assert_array_equal(infos[0][key], infos[1][key], key)
 
 
 def test_pusht_state_option_per_env():
@@ -314,8 +314,6 @@ def _dataset(env_id):
 
 @pytest.mark.parametrize('env_id', sorted(CASES))
 def test_dataset_evaluation_with_several_envs(env_id):
-    import stable_worldmodel as swm
-
     n = 3
     world = swm.World(
         env_id, num_envs=n, image_shape=(16, 16), max_episode_steps=4
@@ -363,29 +361,16 @@ def test_dataset_evaluation_with_several_envs(env_id):
 
 
 def test_old_import_paths():
-    import importlib
-    import warnings
-
-    from stable_worldmodel.envs.snv import RECORDS, Record, SnvEnv
-
-    with warnings.catch_warnings():
-        warnings.simplefilter('ignore', DeprecationWarning)
-        from stable_worldmodel.envs.pusht import expert_policy as old_pusht
-        from stable_worldmodel.envs.two_room import (
-            expert_policy as old_two_room,
-        )
-    for module in (old_pusht, old_two_room):
-        with pytest.warns(DeprecationWarning, match='deprecated'):
-            importlib.reload(module)
-    WeakPolicy, ExpertPolicy = old_pusht.WeakPolicy, old_two_room.ExpertPolicy
-    from stable_worldmodel.policy import TwoRoomExpert
-    from stable_worldmodel.world.snv_pool import SnvPool as Pool
-    from stable_worldmodel.world.snv_pool import StateRouter
-
-    assert WeakPolicy is PushTWeakPolicy and ExpertPolicy is TwoRoomExpert
+    old_pusht = assert_deprecated_module(
+        'stable_worldmodel.envs.pusht.expert_policy'
+    )
+    old_two_room = assert_deprecated_module(
+        'stable_worldmodel.envs.two_room.expert_policy'
+    )
+    assert old_pusht.WeakPolicy is PushTWeakPolicy
+    assert old_two_room.ExpertPolicy is TwoRoomExpert
     assert {'swm/PushT-v1', 'swm/TwoRoom-v1'} <= set(RECORDS)
     assert isinstance(RECORDS['swm/PushT-v1'], Record)
-    assert Pool is SnvPool and SnvEnv and StateRouter
 
 
 def test_two_room_reset_columns_equal_the_stable_envs_outputs():
@@ -407,19 +392,13 @@ def test_two_room_reset_columns_equal_the_stable_envs_outputs():
 
 
 def test_old_classes_make_the_stable_envs_env():
-    import importlib
-    import warnings
-
-    from stable_worldmodel.envs.snv import SnvEnv
-
-    with warnings.catch_warnings():
-        warnings.simplefilter('ignore', DeprecationWarning)
-        from stable_worldmodel.envs.pusht import env as pusht_env
-        from stable_worldmodel.envs.two_room import env as two_room_env
-        from stable_worldmodel.envs.two_room import legacy_env
-    for module in (pusht_env, two_room_env, legacy_env):
-        with pytest.warns(DeprecationWarning, match='deprecated'):
-            importlib.reload(module)
+    pusht_env = assert_deprecated_module('stable_worldmodel.envs.pusht.env')
+    two_room_env = assert_deprecated_module(
+        'stable_worldmodel.envs.two_room.env'
+    )
+    legacy_env = assert_deprecated_module(
+        'stable_worldmodel.envs.two_room.legacy_env'
+    )
     with pytest.warns(DeprecationWarning, match='PushT'):
         env = pusht_env.PushT(None, 0, False, 96)
     assert isinstance(env, SnvEnv)
@@ -436,8 +415,6 @@ def test_old_classes_make_the_stable_envs_env():
     env.reset(seed=0)
     assert env.render().shape == (64, 64, 3)
     env.close()
-    from stable_worldmodel.envs import pusht, two_room
-
     with warnings.catch_warnings():
         warnings.simplefilter('ignore', DeprecationWarning)
         assert pusht.PushT is pusht_env.PushT
