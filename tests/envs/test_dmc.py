@@ -176,15 +176,10 @@ def _old(env_id, **kwargs):
 
 
 def _old_rollout(envs, acts, seed, options=None):
-    """:func:`old_rollout` with the float32 rewards of ``SnvPool.step``."""
-
     def columns(obs, info):
         return {'observation': obs, **{k: info[k] for k in INFO}}
 
-    out = old_rollout(envs, acts, columns, seed, options)
-    for row in out[1:]:
-        row['reward'] = row['reward'].astype(np.float32)
-    return out
+    return old_rollout(envs, acts, columns, seed, options)
 
 
 def test_records():
