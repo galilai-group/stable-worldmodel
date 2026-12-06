@@ -256,6 +256,13 @@ def _color(init, path=None) -> Leaf:
     return _value(init, shape=(3,), dtype=np.float64, path=path)
 
 
+def _flat(value):
+    """``(..., 2, 3)`` floor colours as the 6 values of the stable-envs
+    leaf."""
+    value = np.asarray(value)
+    return value.reshape(*value.shape[:-2], -1)
+
+
 def _density(path=None) -> Leaf:
     return _value(1000.0, low=500.0, high=1500.0, path=path)
 
@@ -265,12 +272,12 @@ _GRAVITY = {
     'gravity.y': _value(0.0, -5.0, 5.0, dtype=np.float64, path='gravity.y'),
     'gravity.z': _value(-9.81, -20.0, 0.0, dtype=np.float64, path='gravity.z'),
 }
-# The pool reshapes the value to the 6 values of the stable-envs leaf.
 _FLOOR_COLOR = _value(
     [[0.1, 0.2, 0.3], [0.2, 0.3, 0.4]],
     shape=(2, 3),
     dtype=np.float64,
     path='floor.color',
+    to_snv=_flat,
 )
 _FRICTION = _value(1.0, path='floor.friction')
 _LOCKED = _choice(1)
