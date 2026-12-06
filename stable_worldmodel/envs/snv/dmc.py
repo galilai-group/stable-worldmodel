@@ -61,17 +61,14 @@ class DMCAdapter(Adapter):
     """SWM DM Control settings on stable-envs.
 
     ``task`` selects the stable-envs class. ``seed`` and
-    ``environment_kwargs`` are accepted and have no effect: the old
-    wrappers seeded at reset and dropped ``environment_kwargs`` when they
-    recompiled the model. The ``state`` reset option (``qpos`` and ``qvel``,
-    concatenated; one row or one row per env) becomes the stable-envs
-    ``qpos`` and ``qvel`` options. ``target_qpos`` sets the target of the
-    Reacher ``qpos_match`` task; an env that resets without it keeps its
-    target. ``state.observation`` is the ``observation`` column of every
-    env.
+    ``environment_kwargs`` are accepted and have no effect. The ``state``
+    reset option (``qpos`` and ``qvel``, concatenated; one row or one row
+    per env) becomes the stable-envs ``qpos`` and ``qvel`` options.
+    ``target_qpos`` sets the target of the Reacher ``qpos_match`` task; an
+    env that resets without it keeps its target. ``state.observation`` is
+    the ``observation`` column of every env.
     """
 
-    spec: DMCSpec
     dataset_callables = frozenset({'set_state', 'set_target_qpos'})
     legacy = {
         'set_target_qpos': refused(
@@ -80,6 +77,7 @@ class DMCAdapter(Adapter):
     }
 
     def __init__(self, record: Record):
+        self.spec = _SPECS[record.env_name]
         self.cls = record.cls
         super().__init__(record)
 
@@ -211,9 +209,7 @@ class DMCAdapter(Adapter):
 
     def dataset_options(self, init_row, goal_row, callables=None):
         """Start at the dataset's ``qpos`` and ``qvel``; the Reacher
-        ``qpos_match`` task also takes ``goal_qpos`` as its target, as the
-        ``set_state`` and ``set_target_qpos`` calls of
-        ``scripts/plan/config/reacher.yaml`` did."""
+        ``qpos_match`` task takes ``goal_qpos`` as its target."""
         qpos = np.asarray(init_row['qpos'], np.float64).reshape(-1)
         qvel = np.asarray(init_row['qvel'], np.float64).reshape(-1)
         options = {'state': np.concatenate([qpos, qvel])}
@@ -238,7 +234,6 @@ def _value(
     path=None,
     to_snv=None,
 ) -> Leaf:
-    """A Box leaf."""
     init = np.reshape(init, shape)
     return Leaf(
         space=swm_box(low, high, init, shape, dtype), path=path, to_snv=to_snv
@@ -246,7 +241,6 @@ def _value(
 
 
 def _choice(init: int, n: int = 2, path=None) -> Leaf:
-    """A Discrete leaf."""
     from stable_worldmodel import spaces as swm_spaces
 
     return Leaf(space=swm_spaces.Discrete(n, init_value=init), path=path)
@@ -330,12 +324,14 @@ def _tasks(prefix: str, *names: str) -> dict[str, str]:
 # record's.
 _SIZES = {'DMCFingerSpin': 9}
 
+_SPECS: dict[str, DMCSpec] = {}
+
 
 def _record(cls, env_name, size, spec: DMCSpec) -> Record:
     info = ('success', 'qpos', 'qvel', 'score', *spec.info)
     if cls == 'DMCReacher':
         info += ('target_pos', 'finger_pos')
-    adapter = type(f'{env_name}Adapter', (DMCAdapter,), {'spec': spec})
+    _SPECS[env_name] = spec
     return Record(
         cls=cls,
         env_name=env_name,
@@ -343,7 +339,7 @@ def _record(cls, env_name, size, spec: DMCSpec) -> Record:
         observation=('observation',),
         info=info,
         action_dtype=np.float64,
-        adapter=adapter,
+        adapter=DMCAdapter,
     )
 
 
@@ -642,6 +638,5 @@ RECORDS: dict[str, Record] = {
         ),
     ),
 }
-"""``swm/*DMControl-v0`` id -> record."""
 
 __all__ = ['RECORDS', 'DMCAdapter', 'DMCSpec']
