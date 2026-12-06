@@ -10,7 +10,11 @@ import pytest
 import torch
 
 import stable_worldmodel as swm
-from stable_worldmodel.policy import PushTWeakPolicy, TwoRoomExpert
+from stable_worldmodel.policy import (
+    PushTWeakPolicy,
+    RocketLandingExpert,
+    TwoRoomExpert,
+)
 
 from .legacy.pusht_expert import WeakPolicy as LegacyWeakPolicy
 from .legacy.two_room_expert import ExpertPolicy as LegacyTwoRoomExpert
@@ -65,8 +69,6 @@ def test_two_room_expert_gives_the_old_actions():
 def test_rocket_landing_expert_gives_the_old_actions():
     """The old expert's actions on a recorded rollout of 3 envs."""
     pytest.importorskip('cvxpy')
-    from stable_worldmodel.policy import RocketLandingExpert
-
     data = np.load(DATA / 'rocket_expert_actions.npz')
     expert = RocketLandingExpert()
     env = SimpleNamespace(num_envs=data['observation'].shape[1])
