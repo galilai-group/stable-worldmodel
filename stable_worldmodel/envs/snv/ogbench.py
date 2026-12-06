@@ -35,14 +35,14 @@ UNMAPPED_LEAVES = (
     'cube.start_position',
     'cube.start_yaw',
 )
-"""Cube and Scene leaves of the SWM envs that stable-envs does not read
-yet: it places the cube and its target as OGBench does. A reset or an
+"""Cube and Scene leaves of the SWM envs that stable-envs does not read:
+it places the cube and its target as OGBench does. A reset or an
 ``init_value`` that names them raises ``NotImplementedError``, and
 ``'all'`` and the ``cube`` group leave them out."""
 
 _TARGET_TASKS = {
     'Cube': np.array(['cube', 'button', 'drawer', 'window'], object),
-    # SWM's Scene drew the task with NumPy, which gives np.str_.
+    # The SWM Scene env gives np.str_ task names.
     'Scene': np.array(
         [np.str_(n) for n in ('cube', 'button', 'drawer', 'window')], object
     ),
@@ -166,8 +166,8 @@ def _refuse_unmapped(names, where: str) -> None:
     if named:
         raise NotImplementedError(
             f'{where}: stable-envs places the cube and its target as OGBench '
-            f'does and does not read the variation leaves {named} yet, so '
-            'they cannot be set or drawn'
+            f'does and does not read the variation leaves {named}, so they '
+            'cannot be set or drawn'
         )
 
 
@@ -232,11 +232,8 @@ class ManipulationAdapter(Adapter):
     gives the state observation, as in the SWM envs.
     ``pixel_transparent_arm`` and ``visualize_info`` set the arm and target
     opacity. Cube has the one-cube ``env_type`` only; Scene accepts and
-    ignores ``env_type``, as the SWM Scene did. There is one camera. The
-    other arguments (``mode``, ``terminate_at_goal``, ``success_timing``,
-    ``permute_blocks``, ``use_oracle_rep``, ``physics_timestep``,
-    ``control_timestep`` and ``reward_task_id``) go to stable-envs. The
-    ``state`` reset option holds ``qpos`` then ``qvel`` (one row or one per
+    ignores ``env_type``. There is one camera. The other constructor
+    arguments go to stable-envs. The ``state`` reset option holds ``qpos`` then ``qvel`` (one row or one per
     env); Scene also needs ``button_states``.
     """
 
@@ -279,14 +276,14 @@ class ManipulationAdapter(Adapter):
             if self.env_type != 'single':
                 raise NotImplementedError(
                     f'{name} on stable-envs supports one cube only; '
-                    f'env_type={self.env_type!r} is not supported yet'
+                    f'env_type={self.env_type!r} is not supported'
                 )
         else:
             self.env_type = kwargs.pop('env_type', 'scene')
         if kwargs.pop('multiview', False):
             raise NotImplementedError(
                 f'{name} on stable-envs draws one camera; multiview=True '
-                'is not supported yet'
+                'is not supported'
             )
         size = _square(kwargs, self.record.render_size, name)
         self.pixels = _ob_type(kwargs) == 'pixels'
@@ -339,7 +336,7 @@ class ManipulationAdapter(Adapter):
 
     def columns(self, state, out, source, rows):
         info = source()
-        cols = {k: info[k] for k in info.keys()}
+        cols = dict(info)
         goal = cols.pop('goal')
         if self.pixels:
             cols['observation'] = _pixel_observation(
@@ -393,8 +390,8 @@ class ManipulationAdapter(Adapter):
         """A dataset row as the Cube eval callables set it.
 
         ``qpos`` and ``qvel`` start the env, as ``set_state``. The goal
-        row's cube position becomes the task goal, as ``set_target_pos``;
-        ``target_quat`` only turned the drawn target marker, so it has no
+        row's cube position becomes the task goal, as ``set_target_pos``.
+        ``target_quat`` turns only the drawn target marker, so it has no
         stable-envs equivalent. The task start (``init_xyzs``) is the cube
         position in ``qpos``; it has no effect, because ``qpos`` sets the
         start.
@@ -464,14 +461,14 @@ class MazeAdapter(Adapter):
         if kind == 'ball':
             raise NotImplementedError(
                 f"{name} on stable-envs does not have OGBench's ball maze "
-                "(maze_env_type='ball') yet"
+                "(maze_env_type='ball')"
             )
         if kind != 'maze':
             raise ValueError(f"maze_env_type must be 'maze', got {kind!r}")
         if maze == 'arena':
             raise NotImplementedError(
                 f"{name} on stable-envs does not have OGBench's arena maze "
-                "(maze_type='arena') yet"
+                "(maze_type='arena')"
             )
         if loco not in _MAZE_QPOS:
             raise ValueError(
@@ -485,7 +482,7 @@ class MazeAdapter(Adapter):
         if (loco, maze) == ('humanoid', 'teleport'):
             raise NotImplementedError(
                 f'{name} on stable-envs does not have the humanoid teleport '
-                'maze yet'
+                'maze'
             )
         for key, neutral in _MAZE_REFUSED.items():
             if key not in kwargs:
@@ -493,7 +490,7 @@ class MazeAdapter(Adapter):
             value = kwargs.pop(key)
             if neutral is None or value != neutral:
                 raise NotImplementedError(
-                    f'{name} on stable-envs does not take {key} yet; got '
+                    f'{name} on stable-envs does not take {key}; got '
                     f'{key}={value!r}'
                 )
         kwargs.pop('use_oracle_rep', None)
@@ -540,8 +537,8 @@ class MazeAdapter(Adapter):
         return options
 
     def after_reset(self, state, options, rows):
-        # The stable-envs mazes have no qpos and qvel reset options yet, so
-        # the state option goes into the State fields.
+        # The stable-envs mazes have no qpos and qvel reset options, so the
+        # state option goes into the State fields.
         if 'state' not in options:
             return state
         import stable_envs as snv
