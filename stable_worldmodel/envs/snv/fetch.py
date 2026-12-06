@@ -13,7 +13,6 @@ from stable_worldmodel.envs.snv.core import (
     Config,
     Leaf,
     Record,
-    SwmHeld,
     VariationMap,
     first_column,
     flat_cat,
@@ -21,7 +20,7 @@ from stable_worldmodel.envs.snv.core import (
     swm_box,
 )
 
-FETCH_DEFAULT_VARIATIONS = (
+DEFAULT_VARIATIONS = (
     'table.color',
     'object.color',
     'light.intensity',
@@ -43,16 +42,6 @@ _GOAL_ENV_IDS = {
 }
 
 
-def _box(low, high, init, shape=None):
-    return swm_box(low, high, init, shape, dtype=np.float64)
-
-
-def _discrete(n, init):
-    from stable_worldmodel import spaces as swm_spaces
-
-    return swm_spaces.Discrete(n, init_value=init)
-
-
 def _yaw(quat: np.ndarray) -> np.ndarray:
     w, x, y, z = (quat[..., i] for i in range(4))
     return np.arctan2(2 * (w * z + x * y), 1 - 2 * (y * y + z * z))
@@ -61,12 +50,12 @@ def _yaw(quat: np.ndarray) -> np.ndarray:
 class FetchAdapter(Adapter):
     """SWM Fetch settings on stable-envs.
 
-    ``env_id`` and ``flatten`` choose the task, the reward and the
-    observation, as the SWM wrapper's arguments did. ``resolution`` is the
-    size of ``gym.make`` frames; stable-envs draws them at 480.
+    ``env_id`` (a Gymnasium-Robotics id) and ``flatten`` choose the task,
+    the reward and the observation. ``resolution`` is the size of
+    ``gym.make`` frames; stable-envs draws them at 480.
 
     The variation leaves have the SWM names, bounds and defaults. A reset
-    without the ``variation`` option draws :data:`FETCH_DEFAULT_VARIATIONS`.
+    without the ``variation`` option draws :data:`DEFAULT_VARIATIONS`.
     The start leaves read back the State fields of the reset, the colour
     leaves the stable-envs leaves, ``background.color`` the sky colour and
     ``light.intensity`` the diffuse light. Reach has no object, so SWM draws
@@ -89,7 +78,6 @@ class FetchAdapter(Adapter):
     """
 
     exposed = ('compute_reward',)
-    dataset_callables = frozenset()
 
     def configure(self, kwargs) -> Config:
         kwargs = dict(kwargs)
@@ -125,73 +113,90 @@ class FetchAdapter(Adapter):
         return not self.record.cls.startswith('FetchReach')
 
     def make_variation(self) -> VariationMap:
+        from stable_worldmodel import spaces as swm_spaces
+
         leaves = {
             'table.color': Leaf(
-                space=_box(0.0, 1.0, [0.3, 0.3, 0.3], (3,)), path='table.color'
+                space=swm_box(
+                    0.0, 1.0, [0.3, 0.3, 0.3], (3,), dtype=np.float64
+                ),
+                path='table.color',
             ),
             'background.color': Leaf(
-                space=_box(0.0, 1.0, [0.1, 0.1, 0.1], (3,)),
+                space=swm_box(
+                    0.0, 1.0, [0.1, 0.1, 0.1], (3,), dtype=np.float64
+                ),
                 path='background.color',
                 read='variation:sky.color',
             ),
             'light.intensity': Leaf(
-                space=_box(0.0, 1.0, [0.7], (1,)),
+                space=swm_box(0.0, 1.0, [0.7], (1,), dtype=np.float64),
                 path='light.intensity',
                 read=lambda s: s['variation:light.diffuse'].double() * LIGHT0,
             ),
             'camera.angle_delta': Leaf(
-                space=_box(-10.0, 10.0, [[0.0, 0.0]], (1, 2)),
+                space=swm_box(
+                    -10.0, 10.0, [[0.0, 0.0]], (1, 2), dtype=np.float64
+                ),
                 path='camera.angle_delta',
                 read=lambda s: s['task.camera_angle_delta'].reshape(-1, 1, 2),
             ),
             'agent.start_position': Leaf(
-                space=_box(
+                space=swm_box(
                     np.array([1.25, 0.6]),
                     np.array([1.45, 0.9]),
                     [1.3418, 0.7491],
+                    dtype=np.float64,
                 ),
                 path='agent.start_position',
                 read=lambda s: s['task.initial_gripper_xpos'][:, :2],
             ),
             'goal.start_position': Leaf(
-                space=_box(
+                space=swm_box(
                     np.array([1.15, 0.6, 0.4247]),
                     np.array([1.45, 0.9, 0.4247]),
                     [1.3, 0.74, 0.4247],
+                    dtype=np.float64,
                 ),
                 path='goal.start_position',
                 read='goal',
             ),
             'rendering.transparent_arm': Leaf(
-                space=_discrete(2, 0), path='rendering.transparent_arm'
+                space=swm_spaces.Discrete(2, init_value=0),
+                path='rendering.transparent_arm',
             ),
         }
-        object_color = _box(0.0, 1.0, [0.8, 0.1, 0.1], (3,))
-        held = {}
+        object_color = swm_box(
+            0.0, 1.0, [0.8, 0.1, 0.1], (3,), dtype=np.float64
+        )
         if self.has_object:
             leaves['object.color'] = Leaf(
                 space=object_color, path='object.color'
             )
             leaves['block.start_position'] = Leaf(
-                space=_box(
-                    np.array([1.15, 0.6]), np.array([1.45, 0.9]), [1.3, 0.74]
+                space=swm_box(
+                    np.array([1.15, 0.6]),
+                    np.array([1.45, 0.9]),
+                    [1.3, 0.74],
+                    dtype=np.float64,
                 ),
                 path='block.start_position',
                 read=lambda s: s['task.initial_object_position'][:, :2],
             )
             leaves['block.angle'] = Leaf(
-                space=_box(-np.pi, np.pi, [0.0], (1,)),
+                space=swm_box(-np.pi, np.pi, [0.0], (1,), dtype=np.float64),
                 path='block.angle',
                 read='task.initial_object_angle',
             )
             leaves['block.mass'] = Leaf(
-                space=_box(0.01, 50.0, [OBJECT_MASS], (1,)), path='block.mass'
+                space=swm_box(
+                    0.01, 50.0, [OBJECT_MASS], (1,), dtype=np.float64
+                ),
+                path='block.mass',
             )
         else:
-            held['object.color'] = Leaf(space=object_color)
-        if held:
-            leaves.update(SwmHeld(held).expand_spec(None))
-        return VariationMap(leaves, default=FETCH_DEFAULT_VARIATIONS)
+            leaves['object.color'] = Leaf(space=object_color, held=True)
+        return VariationMap(leaves, default=DEFAULT_VARIATIONS)
 
     def reset_options(self, options, rows, state):
         options = dict(options)
@@ -315,7 +320,7 @@ RECORDS = {
 }
 
 __all__ = [
-    'FETCH_DEFAULT_VARIATIONS',
+    'DEFAULT_VARIATIONS',
     'FetchAdapter',
     'RECORDS',
     'fetch_record',

@@ -1,9 +1,7 @@
-def __getattr__(name):
-    if name in ('DEFAULT_VARIATIONS', 'FetchWrapper'):
-        from . import fetch
+from stable_worldmodel.envs import lazy_exports
 
-        return getattr(fetch, name)
-    raise AttributeError(name)
-
+__getattr__ = lazy_exports(
+    __name__, {'DEFAULT_VARIATIONS': 'fetch', 'FetchWrapper': 'fetch'}
+)
 
 __all__ = ['DEFAULT_VARIATIONS', 'FetchWrapper']

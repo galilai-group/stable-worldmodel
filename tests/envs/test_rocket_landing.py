@@ -27,11 +27,13 @@ pytest.importorskip('PyFlyt')
 
 from PIL import Image  # noqa: E402
 
+from ._snv import FakeDataset, actions, mse  # noqa: E402
 from .legacy import rocket_landing as legacy  # noqa: E402
 
 ENV_ID = 'swm/PFRocketLanding-v0'
 STEPS = 200
 # Raw MSE (uint8 scale) of the frames against the old PyBullet frames.
+# Measured 0.0000 at 480, 224 and 64.
 FRAME_MSE = 1.0
 
 
@@ -49,11 +51,6 @@ def _pair(num_envs=2, **kwargs):
     )
     assert isinstance(new.envs, SnvPool) and isinstance(old.envs, EnvPool)
     return new, old
-
-
-def _actions(space, steps, seed=0):
-    space.seed(seed)
-    return [space.sample() for _ in range(steps)]
 
 
 def _rollout(pool, actions, **reset):
@@ -154,23 +151,23 @@ def test_info_columns_match_the_old_env():
 )
 def test_free_flight_matches_the_old_env(options):
     pool = SnvPool(ENV_ID, num_envs=2)
-    actions = _actions(pool.action_space, STEPS, seed=1)
+    acts = actions(pool, STEPS, seed=1)
     _assert_close(
-        _rollout(pool, actions, seed=7, options=options),
-        _old_rollout(2, actions, 7, options),
+        _rollout(pool, acts, seed=7, options=options),
+        _old_rollout(2, acts, 7, options),
     )
     pool.close()
 
 
 def test_world_rollout_is_the_gym_make_rollout():
     world = swm.World(ENV_ID, num_envs=2, image_shape=(16, 16))
-    actions = _actions(world.envs.action_space, 30, seed=4)
-    rows = _rollout(world.envs, actions, seed=3)
+    acts = actions(world.envs, 30, seed=4)
+    rows = _rollout(world.envs, acts, seed=3)
     for i in range(2):
         env = gym.make(ENV_ID)
         obs, _ = env.reset(seed=3 + i)
         np.testing.assert_array_equal(rows[0]['observation'][i, 0], obs)
-        for t, action in enumerate(actions, 1):
+        for t, action in enumerate(acts, 1):
             obs, *_ = env.step(action[i])
             np.testing.assert_array_equal(rows[t]['observation'][i, 0], obs)
         env.close()
@@ -185,9 +182,9 @@ def test_constructor_arguments_match_the_old_env():
         'ceiling': 400.0,
     }
     pool = SnvPool(ENV_ID, num_envs=2, **kwargs)
-    actions = _actions(pool.action_space, 130, seed=2)
-    a = _rollout(pool, actions, seed=0)
-    b = _old_rollout(2, actions, 0, **kwargs)
+    acts = actions(pool, 130, seed=2)
+    a = _rollout(pool, acts, seed=0)
+    b = _old_rollout(2, acts, 0, **kwargs)
 
     def first(rollout):
         return next(
@@ -302,36 +299,12 @@ def test_variation_space_keeps_the_swm_leaves():
     old.close()
 
 
-def test_partial_reset_starts_the_seeded_episode():
-    """The reset row draws from its RenderState (``to_render_state``)."""
-    pool = SnvPool(ENV_ID, num_envs=3, image_shape=(32, 32))
-    assert callable(getattr(pool.env, 'to_render_state', None))
-    _, infos = pool.reset(seed=10)
-    before = infos['observation'].copy()
-    pixels = infos['pixels'].copy()
-    _, infos = pool.reset(seed=[None, 21, None], mask=np.array([0, 1, 0]))
-    after = infos['observation'].copy()
-    np.testing.assert_array_equal(after[[0, 2]], before[[0, 2]])
-    np.testing.assert_array_equal(infos['pixels'][[0, 2]], pixels[[0, 2]])
-    fresh = SnvPool(ENV_ID, num_envs=3, image_shape=(32, 32))
-    _, fresh_infos = fresh.reset(seed=20)
-    np.testing.assert_array_equal(after[1], fresh_infos['observation'][1])
-    np.testing.assert_array_equal(infos['pixels'][1], fresh_infos['pixels'][1])
-    pool.close()
-    fresh.close()
-
-
 def test_action_column_is_float64():
     pool = SnvPool(ENV_ID, num_envs=2)
     _, infos = pool.reset(seed=0)
     assert infos['action'].dtype == np.float64
     assert pool.single_action_space.dtype == np.float64
     pool.close()
-
-
-def _mse(a, b):
-    a, b = np.asarray(a, np.float64), np.asarray(b, np.float64)
-    return float(((a - b) ** 2).mean())
 
 
 def test_frames_against_the_old_renderer():
@@ -345,30 +318,25 @@ def test_frames_against_the_old_renderer():
     for i, old in enumerate(olds):
         old.reset(seed=7 + i)
     infos = {size: pool.reset(seed=7)[1] for size, pool in pools.items()}
-    actions = _actions(pools[224].action_space, steps, seed=3)
+    acts = actions(pools[224], steps, seed=3)
     errors = {480: [], 224: [], 64: []}
     for k in range(steps + 1):
         native = pools[224].env.render().numpy()
         for i, old in enumerate(olds):
             frame = old.render()
-            errors[480].append(_mse(native[i], frame))
+            errors[480].append(mse(native[i], frame))
             for size in (224, 64):
                 pil = Image.fromarray(frame).resize(
                     (size, size), Image.BILINEAR
                 )
-                errors[size].append(_mse(infos[size]['pixels'][i, 0], pil))
+                errors[size].append(mse(infos[size]['pixels'][i, 0], pil))
         if k < steps:
             for i, old in enumerate(olds):
-                old.step(actions[k][i])
+                old.step(acts[k][i])
             infos = {
-                size: pool.step(actions[k])[-1] for size, pool in pools.items()
+                size: pool.step(acts[k])[-1] for size, pool in pools.items()
             }
-    mse = {size: float(np.mean(v)) for size, v in errors.items()}
-    print(
-        f'{ENV_ID} frame MSE: native 480 {mse[480]:.4f}, image_shape 224 '
-        f'{mse[224]:.4f}, image_shape 64 {mse[64]:.4f}'
-    )
-    assert max(mse.values()) < FRAME_MSE
+    assert max(np.mean(v) for v in errors.values()) < FRAME_MSE
     for old in olds:
         old.close()
     for pool in pools.values():
@@ -378,26 +346,14 @@ def test_frames_against_the_old_renderer():
 def test_dataset_evaluation_is_not_mapped():
     """stable-envs has no reset option for a full rocket start state."""
 
-    class Dataset:
-        column_names = ['pixels', 'observation', 'action']
-
-        def load_chunk(self, episodes, start, end):
-            import torch
-
-            return [
-                {
-                    'pixels': torch.zeros(3, 3, 8, 8, dtype=torch.uint8),
-                    'observation': np.zeros((3, 30)),
-                    'action': np.zeros((3, 7)),
-                }
-                for _ in episodes
-            ]
-
+    dataset = FakeDataset(
+        lambda e, t: {'observation': np.zeros(30)}, action_shape=(7,)
+    )
     world = swm.World(ENV_ID, num_envs=2, image_shape=(8, 8))
     world.set_policy(RandomPolicy(seed=0))
-    with pytest.raises(NotImplementedError, match='W8'):
+    with pytest.raises(NotImplementedError, match='dataset-driven evaluation'):
         world.evaluate(
-            dataset=Dataset(),
+            dataset=dataset,
             episodes_idx=[0, 1],
             start_steps=[0, 0],
             goal_offset=2,

@@ -1,16 +1,11 @@
-_DEPRECATED = {
-    'ExpertPolicy': 'expert_policy',
-    'RocketLandingEnv': 'pyflyt_rocketlanding',
-}
+from stable_worldmodel.envs import lazy_exports
 
-
-def __getattr__(name):
-    if name in _DEPRECATED:
-        import importlib
-
-        module = importlib.import_module(f'{__name__}.{_DEPRECATED[name]}')
-        return getattr(module, name)
-    raise AttributeError(name)
-
+__getattr__ = lazy_exports(
+    __name__,
+    {
+        'ExpertPolicy': 'expert_policy',
+        'RocketLandingEnv': 'pyflyt_rocketlanding',
+    },
+)
 
 __all__ = ['ExpertPolicy', 'RocketLandingEnv']

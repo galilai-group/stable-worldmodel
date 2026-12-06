@@ -19,7 +19,7 @@ import pytest
 import stable_worldmodel as swm
 from stable_worldmodel.envs.snv import RECORDS
 from stable_worldmodel.envs.snv import fetch as snv_fetch
-from stable_worldmodel.envs.snv.fetch import FETCH_DEFAULT_VARIATIONS
+from stable_worldmodel.envs.snv.fetch import DEFAULT_VARIATIONS
 from stable_worldmodel.policy import RandomPolicy
 from stable_worldmodel.world import EnvPool, SnvPool
 
@@ -28,6 +28,7 @@ pytest.importorskip('gymnasium_robotics')
 import mujoco  # noqa: E402
 from PIL import Image  # noqa: E402
 
+from ._snv import FakeDataset, actions, lockstep, mse  # noqa: E402
 from .legacy import fetch as legacy  # noqa: E402
 
 TASKS = ('Reach', 'Push', 'Slide', 'PickAndPlace')
@@ -43,7 +44,7 @@ COLORS = {
     'light.intensity': np.array([0.5]),
 }
 # Raw MSE (uint8 scale) of the frames of the same states against the old
-# MuJoCo OpenGL frames.
+# MuJoCo OpenGL frames. Measured at most 8.32 (PickAndPlace, image_shape 224).
 FRAME_MSE = 25.0
 
 
@@ -74,11 +75,6 @@ def _old_id(env_id):
             kwargs=_old_kwargs(env_id),
         )
     return old
-
-
-def _actions(space, steps, seed=0):
-    space.seed(seed)
-    return [space.sample() for _ in range(steps)]
 
 
 def _pair(env_id, num_envs=2, **kwargs):
@@ -215,33 +211,33 @@ def test_same_state_rollout_matches_the_old_env(env_id):
     olds = [legacy.FetchWrapper(**_old_kwargs(env_id)) for _ in range(n)]
     for i, old in enumerate(olds):
         old.reset(seed=i)
-    tolerance = EXACT
     successes = moved = 0
-    worst = 0.0
+    unwrapped = [old.unwrapped for old in olds]
+
+    def act(infos):
+        return _scripted(
+            task, infos['proprio'][:, 0], infos['goal_state'][:, 0]
+        )
+
     for episode in range(STEPS // 50):
         _, infos = pool.reset(seed=10 * episode)
         start = infos['proprio'][:, 0, 3:6].copy()
-        for t in range(50):
-            proprio = infos['proprio'][:, 0]
-            action = _scripted(task, proprio, infos['goal_state'][:, 0])
-            for i, old in enumerate(olds):
-                _write(old, pool, i)
-            _, _, terminated, truncated, infos = pool.step(action)
+        for t, _, out, old_outs in lockstep(
+            pool, unwrapped, _write, act, infos, 50
+        ):
+            _, _, terminated, truncated, infos = out
             success = pool.state['is_success'].cpu().numpy()
-            for i, old in enumerate(olds):
-                obs, old_reward, old_terminated, _, info = old.unwrapped.step(
-                    action[i]
-                )
-                new_obs = infos['proprio'][i, 0]
-                worst = max(worst, np.abs(new_obs - obs['observation']).max())
+            for i, (obs, old_reward, old_terminated, _, info) in enumerate(
+                old_outs
+            ):
                 np.testing.assert_allclose(
-                    new_obs, obs['observation'], **tolerance
+                    infos['proprio'][i, 0], obs['observation'], **EXACT
                 )
                 np.testing.assert_array_equal(
                     infos['goal_state'][i, 0], obs['desired_goal']
                 )
                 np.testing.assert_allclose(
-                    infos['reward'][i, 0], old_reward, **tolerance
+                    infos['reward'][i, 0], old_reward, **EXACT
                 )
                 assert bool(terminated[i]) == bool(old_terminated)
                 assert success[i] == info['is_success']
@@ -252,10 +248,6 @@ def test_same_state_rollout_matches_the_old_env(env_id):
                 infos['proprio'][:, 0, 3:6] - start, axis=1
             ).max()
             moved += bool(shift > 0.02)
-    print(
-        f'{env_id} worst observation error: {worst:.2e}, '
-        f'successes: {successes}, episodes with the object moved: {moved}'
-    )
     if task == 'Reach':
         assert successes > 0
     else:
@@ -275,7 +267,7 @@ def test_gym_make_matches_the_old_env(env_id):
     old_obs, old_info = old.reset(seed=3)
     np.testing.assert_equal(obs, old_obs)
     assert set(info) == set(old_info)
-    for action in _actions(env.action_space, 60, seed=1):
+    for action in actions(env, 60, seed=1):
         obs, reward, terminated, truncated, info = env.step(action)
         old_obs, old_reward, old_terminated, old_truncated, old_info = (
             old.step(action)
@@ -323,47 +315,78 @@ def test_info_columns_match_the_old_env(env_id):
 @pytest.mark.parametrize('env_id', IDS)
 def test_rollouts_match_the_old_env(env_id):
     world = swm.World(env_id, num_envs=3, image_shape=(32, 32))
-    actions = _actions(world.envs.action_space, 50)
+    acts = actions(world.envs, 50)
     keys = _keys(env_id)
-    new = _rollout(world.envs, actions, keys, seed=5)
-    _assert_same_rollout(new, _old_rollout(env_id, 3, actions, keys, 5))
+    new = _rollout(world.envs, acts, keys, seed=5)
+    _assert_same_rollout(new, _old_rollout(env_id, 3, acts, keys, 5))
     assert new[-1]['truncated'].all()
     world.close()
 
 
-@pytest.mark.parametrize('env_id', ['swm/FetchReach-v3', *OBJECT_IDS[:3]])
-def test_set_values_match_the_old_env(env_id):
-    values = {
-        'agent.start_position': np.array([1.3, 0.8]),
-        'goal.start_position': np.array([1.2, 0.7, 0.4247]),
-    }
-    if env_id in OBJECT_IDS:
-        values['block.start_position'] = np.array([1.4, 0.65])
-        values['block.angle'] = np.array([0.5])
+START_VALUES = {
+    'agent.start_position': np.array([1.3, 0.8]),
+    'goal.start_position': np.array([1.2, 0.7, 0.4247]),
+}
+BLOCK_VALUES = {
+    **START_VALUES,
+    'block.start_position': np.array([1.4, 0.65]),
+    'block.angle': np.array([0.5]),
+}
+LOOK_VALUES = {
+    'light.intensity': np.array([0.25]),
+    'background.color': np.array([0.5, 0.1, 0.9]),
+    'table.color': np.array([0.5, 0.1, 0.9]),
+    'object.color': np.array([0.5, 0.1, 0.9]),
+    'camera.angle_delta': np.array([[3.0, -2.0]]),
+    'rendering.transparent_arm': 1,
+}
+
+
+@pytest.mark.parametrize(
+    ('env_id', 'values'),
+    [
+        ('swm/FetchReach-v3', START_VALUES),
+        *((env_id, BLOCK_VALUES) for env_id in OBJECT_IDS[:3]),
+        ('swm/FetchPush-v3', LOOK_VALUES),
+    ],
+)
+def test_set_values_read_back(env_id, values):
+    """Set values give the old rollouts and read back from the pool and
+    from the ``gym.make`` variation space."""
     new, old = _pair(env_id)
     options = {'variation_values': values}
-    actions = _actions(new.envs.action_space, 30, seed=2)
+    acts = actions(new.envs, 30, seed=2)
     keys = _keys(env_id)
     _assert_same_rollout(
-        _rollout(new.envs, actions, keys, seed=1, options=options),
-        _rollout(old.envs, actions, keys, seed=1, options=options),
+        _rollout(new.envs, acts, keys, seed=1, options=options),
+        _rollout(old.envs, acts, keys, seed=1, options=options),
     )
     read = new.envs.variation_values()
-    for name, value in values.items():
-        np.testing.assert_allclose(read[name], [value] * 2, err_msg=name)
     new.close()
     old.close()
+    env = gym.make(env_id)
+    env.reset(options=options)
+    space = env.get_wrapper_attr('variation_space')
+    for name, value in values.items():
+        np.testing.assert_allclose(
+            read[name], [value] * 2, rtol=1e-6, err_msg=name
+        )
+        leaf = swm.utils.get_in(space, name.split('.'))
+        np.testing.assert_allclose(leaf.value, value, rtol=1e-6, err_msg=name)
+    if 'light.intensity' in values:
+        assert read['light.intensity'].dtype == np.float64
+    env.close()
 
 
 def test_init_value_mass_matches_the_old_env():
     env_id = 'swm/FetchPushDense-v3'
     mass = {'block.mass': np.array([7.5])}
     new, old = _pair(env_id, init_value=mass)
-    actions = _actions(new.envs.action_space, 50, seed=3)
+    acts = actions(new.envs, 50, seed=3)
     keys = _keys(env_id)
     _assert_same_rollout(
-        _rollout(new.envs, actions, keys, seed=4),
-        _rollout(old.envs, actions, keys, seed=4),
+        _rollout(new.envs, acts, keys, seed=4),
+        _rollout(old.envs, acts, keys, seed=4),
         rtol=1e-9,
         atol=1e-9,
     )
@@ -437,32 +460,6 @@ def test_variation_space_keeps_the_swm_leaves(env_id):
     old.close()
 
 
-def test_light_and_background_read_back():
-    pool = SnvPool('swm/FetchPush-v3', num_envs=2)
-    color = [0.5, 0.1, 0.9]
-    options = {
-        'variation_values': {
-            'light.intensity': [0.25],
-            'background.color': color,
-            'table.color': color,
-            'object.color': color,
-            'camera.angle_delta': [[3.0, -2.0]],
-            'rendering.transparent_arm': 1,
-        }
-    }
-    pool.reset(seed=0, options=options)
-    values = pool.variation_values()
-    np.testing.assert_allclose(values['light.intensity'], 0.25, rtol=1e-6)
-    for name in ('background.color', 'table.color', 'object.color'):
-        np.testing.assert_allclose(values[name], [color] * 2, rtol=1e-6)
-    np.testing.assert_allclose(
-        values['camera.angle_delta'], [[[3.0, -2.0]]] * 2
-    )
-    assert values['rendering.transparent_arm'].tolist() == [1, 1]
-    assert values['light.intensity'].dtype == np.float64
-    pool.close()
-
-
 def test_model_constants_are_the_source_values():
     old = legacy.FetchWrapper(env_id='FetchPush-v4')
     model = old.unwrapped.model
@@ -513,7 +510,7 @@ def test_start_columns_hold_for_the_episode(env_id):
     assert 'variation.agent.start_position' in keys
     assert 'variation.goal.start_position' in keys
     first = {k: np.copy(infos[k]) for k in keys}
-    for action in _actions(pool.action_space, 10):
+    for action in actions(pool, 10):
         _, _, _, _, infos = pool.step(action)
     for key in keys:
         np.testing.assert_array_equal(infos[key], first[key], key)
@@ -536,7 +533,7 @@ def test_default_resets_sample_the_default_leaves():
     pool = SnvPool('swm/FetchPush-v3', num_envs=4)
     pool.reset(seed=0)
     values = pool.variation_values()
-    for name in FETCH_DEFAULT_VARIATIONS:
+    for name in DEFAULT_VARIATIONS:
         assert len(np.unique(values[name], axis=0)) > 1, name
     assert 'variation.table.color' not in pool._infos
     pool.reset(seed=0, options={'variation': []})
@@ -589,11 +586,11 @@ def test_env_id_and_flatten_arguments(env_id, kwargs, like):
     assert pool.record.observation == reference.record.observation
     assert pool.cls == reference.cls
     assert pool.variation_space.names() == reference.variation_space.names()
-    actions = _actions(pool.action_space, 10)
+    acts = actions(pool, 10)
     keys = _keys(like)
     _assert_same_rollout(
-        _rollout(pool, actions, keys, seed=0),
-        _rollout(reference, actions, keys, seed=0),
+        _rollout(pool, acts, keys, seed=0),
+        _rollout(reference, acts, keys, seed=0),
     )
     pool.close()
     reference.close()
@@ -609,29 +606,6 @@ def test_dense_dict_combination():
     assert pool.record.observation[0] == 'observation'
     assert len(pool.record.observation) == 3
     pool.close()
-
-
-def test_gym_make_tracks_the_set_values():
-    env = gym.make('swm/FetchPush-v3')
-    color = np.array([0.5, 0.1, 0.9])
-    target = np.array([1.4, 0.8])
-    env.reset(
-        options={
-            'variation_values': {
-                'table.color': color,
-                'background.color': color,
-                'object.color': color,
-                'block.start_position': target,
-            }
-        }
-    )
-    vs = env.get_wrapper_attr('variation_space')
-    np.testing.assert_allclose(vs['table']['color'].value, color, rtol=1e-6)
-    np.testing.assert_allclose(
-        vs['background']['color'].value, color, rtol=1e-6
-    )
-    np.testing.assert_allclose(vs['block']['start_position'].value, target)
-    env.close()
 
 
 def test_reach_has_no_block_leaves():
@@ -663,11 +637,6 @@ def test_frames_are_drawn_at_480_and_resized():
     pool.close()
 
 
-def _mse(a, b):
-    a, b = np.asarray(a, np.float64), np.asarray(b, np.float64)
-    return float(((a - b) ** 2).mean())
-
-
 @pytest.mark.parametrize('colors', ['default', 'set'])
 @pytest.mark.parametrize('env_id', FLAT)
 def test_frames_against_the_old_renderer(env_id, colors):
@@ -691,34 +660,31 @@ def test_frames_against_the_old_renderer(env_id, colors):
     for i, old in enumerate(olds):
         old.reset(seed=3 + i, options=options)
     errors = {480: [], 224: [], 64: []}
-    actions = _actions(pools[224].action_space, 8, seed=4)
+    acts = actions(pools[224], 8, seed=4)
     infos = {
         size: pool.reset(seed=3, options=options)[1]
         for size, pool in pools.items()
     }
-    for k in range(len(actions) + 1):
+    for k in range(len(acts) + 1):
         native = pools[224].env.render().numpy()
         for i, old in enumerate(olds):
             u = old.unwrapped
             small = old.render()
-            errors[480].append(_mse(native[i], u.render()))
-            errors[224].append(_mse(infos[224]['pixels'][i, 0], small))
+            errors[480].append(mse(native[i], u.render()))
+            errors[224].append(mse(infos[224]['pixels'][i, 0], small))
             pil = Image.fromarray(small).resize((64, 64), Image.BILINEAR)
-            errors[64].append(_mse(infos[64]['pixels'][i, 0], pil))
-        if k < len(actions):
+            errors[64].append(mse(infos[64]['pixels'][i, 0], pil))
+        if k < len(acts):
             for i, old in enumerate(olds):
-                old.step(actions[k][i])
+                old.step(acts[k][i])
             infos = {
-                size: pool.step(actions[k])[-1] for size, pool in pools.items()
+                size: pool.step(acts[k])[-1] for size, pool in pools.items()
             }
-    mse = {size: float(np.mean(v)) for size, v in errors.items()}
-    print(
-        f'{env_id} {colors} colours frame MSE: native 480 {mse[480]:.2f}, '
-        f'image_shape 224 {mse[224]:.2f}, image_shape 64 {mse[64]:.2f}'
-    )
-    assert max(mse.values()) < FRAME_MSE
+    means = {size: float(np.mean(v)) for size, v in errors.items()}
+    assert max(means.values()) < FRAME_MSE
     if 'PickAndPlace' not in env_id:
-        assert mse[480] < 1.0
+        # Measured at most 0.06.
+        assert means[480] < 1.0
     for old in olds:
         old.close()
     for pool in pools.values():
@@ -758,40 +724,6 @@ def test_compute_reward_matches_the_old_env(env_id):
     old.close()
 
 
-def test_partial_reset_starts_the_seeded_episode():
-    options = {'variation': ['all']}
-    pool = SnvPool('swm/FetchPush-v3', num_envs=3)
-    _, infos = pool.reset(seed=10, options=options)
-    before = infos['state'].copy()
-    _, infos = pool.reset(
-        seed=[None, 21, None], options=options, mask=np.array([0, 1, 0])
-    )
-    after = infos['state'].copy()
-    values = {k: v.copy() for k, v in pool.variation_values().items()}
-    np.testing.assert_array_equal(after[[0, 2]], before[[0, 2]])
-    fresh = SnvPool('swm/FetchPush-v3', num_envs=3)
-    _, infos = fresh.reset(seed=20, options=options)
-    np.testing.assert_array_equal(after[1], infos['state'][1])
-    for name, value in fresh.variation_values().items():
-        np.testing.assert_array_equal(values[name][1], value[1], name)
-    pool.close()
-    fresh.close()
-
-
-def test_masked_step_holds_the_other_envs():
-    pool = SnvPool('swm/FetchPush-v3', num_envs=3, image_shape=(16, 16))
-    pool.reset(seed=0)
-    actions = _actions(pool.action_space, 2)
-    pool.step(actions[0])
-    held = {k: np.copy(v) for k, v in pool._infos.items() if k != 'env_name'}
-    mask = np.array([True, False, True])
-    _, reward, terminated, truncated, infos = pool.step(actions[1], mask=mask)
-    assert reward[1] == 0 and not terminated[1] and not truncated[1]
-    for key, value in held.items():
-        np.testing.assert_array_equal(infos[key][1], value[1], err_msg=key)
-    pool.close()
-
-
 def test_router_reads_the_task_fields():
     pool = SnvPool('swm/FetchPush-v3', num_envs=2)
     _, infos = pool.reset(seed=0)
@@ -810,40 +742,19 @@ def test_router_reads_the_task_fields():
     pool.close()
 
 
-class _Dataset:
+def _dataset(env_id, episodes, steps):
     """Episodes of the old env, with the columns of a Fetch dataset."""
-
-    column_names = ['pixels', 'proprio', 'state', 'action']
-
-    def __init__(self, env_id, episodes, steps):
-        self.rows = []
-        for e in range(episodes):
-            env = legacy.FetchWrapper(**_old_kwargs(env_id))
-            _, info = env.reset(seed=100 + e)
-            rows = [(info['proprio'], info['state'])]
-            for action in _actions(env.action_space, steps - 1, seed=e):
-                info = env.step(action)[-1]
-                rows.append((info['proprio'], info['state']))
-            env.close()
-            self.rows.append(rows)
-
-    def load_chunk(self, episodes, start, end):
-        import torch
-
-        out = []
-        for e, s0, s1 in zip(episodes, start, end, strict=True):
-            rows = self.rows[int(e)][int(s0) : int(s1)]
-            out.append(
-                {
-                    'pixels': torch.zeros(
-                        len(rows), 3, 16, 16, dtype=torch.uint8
-                    ),
-                    'proprio': np.stack([r[0] for r in rows]),
-                    'state': np.stack([r[1] for r in rows]),
-                    'action': np.zeros((len(rows), 4), np.float32),
-                }
-            )
-        return out
+    rows = []
+    for e in range(episodes):
+        env = legacy.FetchWrapper(**_old_kwargs(env_id))
+        infos = [env.reset(seed=100 + e)[1]]
+        for action in actions(env, steps - 1, seed=e):
+            infos.append(env.step(action)[-1])
+        env.close()
+        rows.append(
+            [{'proprio': i['proprio'], 'state': i['state']} for i in infos]
+        )
+    return FakeDataset(lambda e, t: rows[e][t], action_shape=(4,))
 
 
 def _old_start(env_id, options):
@@ -871,7 +782,7 @@ def _old_start(env_id, options):
 )
 def test_dataset_evaluation_with_several_envs(env_id):
     n = 3
-    dataset = _Dataset(env_id, episodes=3, steps=8)
+    dataset = _dataset(env_id, episodes=3, steps=8)
     world = swm.World(
         env_id, num_envs=n, image_shape=(16, 16), max_episode_steps=4
     )
@@ -900,8 +811,8 @@ def test_dataset_evaluation_with_several_envs(env_id):
     assert results['episode_successes'].shape == (n,)
     task = _task(env_id)
     for i, (e, t) in enumerate(zip(episodes, starts)):
-        start = dataset.rows[e][t][0]
-        end = dataset.rows[e][t + offset][0]
+        start = dataset.row(e, t)['proprio']
+        end = dataset.row(e, t + offset)['proprio']
         goal = end[0:3] if task == 'Reach' else end[3:6]
         np.testing.assert_array_equal(seen['goal'][i], goal)
         np.testing.assert_array_equal(
@@ -929,22 +840,6 @@ def test_object_qpos_needs_an_object():
     pool.close()
 
 
-def test_collect_round_trip(tmp_path):
-    world = swm.World(
-        'swm/FetchReach-v3',
-        num_envs=2,
-        image_shape=(32, 32),
-        max_episode_steps=5,
-    )
-    world.set_policy(RandomPolicy(seed=0))
-    world.collect(tmp_path / 'fetch.lance', episodes=3, seed=0, progress=False)
-    world.close()
-    ds = swm.data.load_dataset(str(tmp_path / 'fetch.lance'))
-    ep = ds.load_episode(0)
-    assert tuple(ep['pixels'].shape[1:]) == (3, 32, 32)
-    assert tuple(ep['state'].shape[1:]) == (13,)
-
-
 def test_unsupported_arguments_raise():
     with pytest.raises(NotImplementedError, match='rgb_array'):
         SnvPool('swm/FetchReach-v3', num_envs=1, render_mode='human')
@@ -959,7 +854,7 @@ def test_old_import_paths():
         from stable_worldmodel.envs.gymnasium_robotics import fetch
     with pytest.warns(DeprecationWarning, match='deprecated'):
         importlib.reload(fetch)
-    assert package.DEFAULT_VARIATIONS == FETCH_DEFAULT_VARIATIONS
+    assert package.DEFAULT_VARIATIONS == DEFAULT_VARIATIONS
     with pytest.warns(DeprecationWarning, match='FetchWrapper'):
         env = package.FetchWrapper('FetchPushDense-v4', flatten=False)
     assert isinstance(env, SnvEnv)

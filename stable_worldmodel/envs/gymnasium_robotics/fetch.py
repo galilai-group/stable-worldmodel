@@ -7,9 +7,7 @@ task, the reward and the observation.
 """
 
 from stable_worldmodel.envs.snv.env import deprecated_env, deprecated_module
-from stable_worldmodel.envs.snv.fetch import (
-    FETCH_DEFAULT_VARIATIONS as DEFAULT_VARIATIONS,
-)
+from stable_worldmodel.envs.snv.fetch import DEFAULT_VARIATIONS
 
 deprecated_module(
     'stable_worldmodel.envs.gymnasium_robotics',
