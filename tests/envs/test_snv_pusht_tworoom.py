@@ -260,7 +260,7 @@ def test_pusht_swm_defaults_are_the_default_settings():
         pool = SnvPool('swm/PushT-v1', num_envs=1, **kwargs)
         infos.append(pool.reset(seed=0)[1])
         pool.close()
-    for key in ('state', 'goal_state', 'pixels'):
+    for key in ('state', 'goal_state', 'goal'):
         np.testing.assert_array_equal(infos[0][key], infos[1][key], key)
 
 

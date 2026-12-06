@@ -30,7 +30,7 @@ from stable_worldmodel.envs.snv import (
 from stable_worldmodel.envs.snv.nav import TWO_ROOM
 from stable_worldmodel.policy import RandomPolicy, TwoRoomExpert
 from stable_worldmodel.world import SnvPool
-from stable_worldmodel.world.snv_pool import stack_options
+from stable_worldmodel.world.snv_pool import resize_frames, stack_options
 
 DUMMY = 'swm-test/SnvDummy-v0'
 
@@ -392,7 +392,9 @@ def test_partial_reset_draws_only_the_reset_rows(env_id):
     drawn = [_rows_of(args[0]) for args in count.calls if args]
     assert drawn and set(drawn) == {1}
     pool.env.render = count.fn
-    want = pool._resize(pool.env.render()[1:2]).numpy()
+    want = resize_frames(
+        pool.env.render()[1:2], pool.image_shape, pool._resample
+    ).numpy()
     np.testing.assert_array_equal(infos['pixels'][1:2, 0], want)
     pool.close()
 
@@ -830,7 +832,7 @@ def test_goal_frames_at_the_drawn_size():
     goal = pool.frames([0, 1, 2], goal=True)
     assert tuple(goal.shape) == (3, 224, 224, 3)
     assert len(count.calls) == 1
-    want = pool._resize(goal).numpy()
+    want = resize_frames(goal, pool.image_shape, pool._resample).numpy()
     np.testing.assert_array_equal(infos['goal'][:, 0], want)
     pool.close()
 
