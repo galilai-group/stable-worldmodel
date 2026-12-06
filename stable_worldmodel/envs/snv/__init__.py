@@ -10,7 +10,7 @@ records to :data:`RECORDS`.
 
 from stable_worldmodel.envs.snv import nav, pusht
 from stable_worldmodel.envs.snv.core import (
-    W8,
+    NO_DATASET_MAPPING,
     Adapter,
     Config,
     Leaf,
@@ -23,8 +23,7 @@ from stable_worldmodel.envs.snv.core import (
     flat_cat,
     frame_shape,
     per_row,
-    seeded_bits,
-    seeded_uniforms,
+    refused,
     swm_box,
 )
 from stable_worldmodel.envs.snv.env import (
@@ -37,8 +36,8 @@ RECORDS: dict[str, Record] = {**pusht.RECORDS, **nav.RECORDS}
 """``swm/*`` id -> record, for the ids that run on stable-envs."""
 
 __all__ = [
+    'NO_DATASET_MAPPING',
     'RECORDS',
-    'W8',
     'Adapter',
     'Config',
     'Leaf',
@@ -54,7 +53,6 @@ __all__ = [
     'flat_cat',
     'frame_shape',
     'per_row',
-    'seeded_bits',
-    'seeded_uniforms',
+    'refused',
     'swm_box',
 ]
