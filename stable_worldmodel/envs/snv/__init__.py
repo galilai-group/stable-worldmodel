@@ -38,7 +38,6 @@ RECORDS: dict[str, Record] = {
     **fetch.RECORDS,
     **rocket.RECORDS,
 }
-"""``swm/*`` id -> record, for the ids that run on stable-envs."""
 
 __all__ = [
     'NO_DATASET_MAPPING',

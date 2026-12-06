@@ -9,6 +9,7 @@ import torch
 from stable_worldmodel.envs.snv.core import (
     Adapter,
     Config,
+    SET_STATE,
     Record,
     first_column,
     flat_cat,
@@ -16,9 +17,9 @@ from stable_worldmodel.envs.snv.core import (
 )
 
 
-def _two_room_doors(s):
-    """Door centres of the reset observation, as stable-envs TwoRoom
-    encodes them; stable-envs gives no task outputs for a State yet."""
+def two_room_doors(s):
+    """``(num_envs, doors, 2)`` door centres of a TwoRoom state, as the
+    stable-envs TwoRoom observation encodes them; unused doors are 0."""
     along = s.door.position.float()
     wall = torch.full_like(along, float(s.wall_pos))
     vertical = s.wall.axis.reshape(-1, 1) > 0
@@ -50,16 +51,11 @@ class TwoRoomAdapter(Adapter):
     ``rendering.render_target`` leaf. A step reads the observation and
     the info columns from the stable-envs step output. A dataset row starts
     the agent at ``pos_agent`` (or ``proprio``) and puts the target at the
-    goal row's ``goal_pos_agent`` (or ``goal_proprio``), as the
-    ``_set_state`` and ``_set_goal_state`` calls of
-    ``scripts/plan/config/tworoom.yaml`` did.
+    goal row's ``goal_pos_agent`` (or ``goal_proprio``).
     """
 
-    dataset_callables = frozenset({'_set_state', '_set_goal_state'})
-    legacy = {
-        '_set_state': refused('_set_state'),
-        '_set_goal_state': refused('_set_goal_state'),
-    }
+    dataset_callables = frozenset(SET_STATE)
+    legacy = {name: refused(name) for name in SET_STATE}
 
     def configure(self, kwargs) -> Config:
         kwargs = dict(kwargs)
@@ -99,7 +95,7 @@ TWO_ROOM = Record(
         'state': 'agent.position',
         'goal_state': 'target.position',
         'observation': lambda s: flat_cat(
-            s.agent.position, s.target.position, _two_room_doors(s)
+            s.agent.position, s.target.position, two_room_doors(s)
         ),
         'distance_to_target': _distance,
         'wall_pos': 112.0,
@@ -109,4 +105,4 @@ TWO_ROOM = Record(
 
 RECORDS = {'swm/TwoRoom-v1': TWO_ROOM}
 
-__all__ = ['RECORDS', 'TWO_ROOM', 'TwoRoomAdapter']
+__all__ = ['RECORDS', 'TWO_ROOM', 'TwoRoomAdapter', 'two_room_doors']
