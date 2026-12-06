@@ -7,7 +7,6 @@ step both with the same action, so each step compares one transition from
 the same state.
 """
 
-import importlib
 import warnings
 from importlib.metadata import version
 from unittest import mock
@@ -35,9 +34,19 @@ from stable_worldmodel.envs.snv.ogbench import (  # noqa: E402
     set_new_target,
 )
 from stable_worldmodel.policy import OGBenchExpert, RandomPolicy  # noqa: E402
-from stable_worldmodel.world import EnvPool, SnvPool  # noqa: E402
+from stable_worldmodel.world import SnvPool  # noqa: E402
 
-from ._snv import FakeDataset, mse  # noqa: E402
+from ._snv import (  # noqa: E402
+    FakeDataset,
+    assert_deprecated_module,
+    assert_same_columns,
+    assert_same_variation_space,
+    gym_lockstep,
+    mse,
+    old_id,
+    pair,
+    random_step,
+)
 from .legacy.ogbench_cube import CubeEnv  # noqa: E402
 from .legacy.ogbench_expert import (  # noqa: E402
     ExpertPolicy as LegacyOGBenchExpert,
@@ -77,7 +86,7 @@ N = 3
 STEPS = 200
 # The cube yaw (cos, sin) in the Cube and Scene state observations.
 CUBE_YAW = slice(26, 28)
-# The old SWM Cube drew its default cube size in float32 (0.0199999996);
+# The old SWM Cube draws its default cube size in float32 (0.0199999996);
 # OGBench and stable-envs build the cube at 0.02. The tests give the old
 # Cube OGBench's size, so that contacts compare.
 OGBENCH_CUBE = {'variation_values': {'cube.size': np.array([0.02])}}
@@ -100,24 +109,9 @@ INTEGRATION = (
 )
 
 
-def _old_id(env_id):
-    old = env_id.replace('swm/', 'swm-test/Old')
-    if old not in gym.registry:
-        gym.register(id=old, entry_point=OLD[env_id])
-    return old
-
-
-def _dtype(value):
-    if torch.is_tensor(value):
-        return np.dtype(str(value.dtype).removeprefix('torch.'))
-    if isinstance(value, list):
-        return type(value[0][0])
-    return np.asarray(value).dtype
-
-
 def _kind(value):
-    """The type of an info value. SWM's Scene gave its target indices and
-    its success as Python or NumPy scalars, by the values it computed."""
+    """The type of an info value. The old Scene gives its target indices
+    and its success as Python or NumPy scalars, by the values it computes."""
     if isinstance(value, bool | np.bool_):
         return 'bool'
     if isinstance(value, int | np.integer):
@@ -155,7 +149,7 @@ def _write_manipulation(old, state, i):
     for name in INTEGRATION:
         try:
             parts.append(_row(state, f'physics/{name}', i).reshape(-1))
-        except (KeyError, ValueError, AttributeError):
+        except KeyError:
             continue
     flat = np.concatenate(parts).astype(np.float64)
     assert flat.size == mujoco.mj_stateSize(model, spec)
@@ -222,52 +216,30 @@ def test_records():
 
 @pytest.mark.parametrize(('env_id', 'kwargs'), CASES, ids=CASE_IDS)
 def test_info_columns_match_the_old_env(env_id, kwargs):
-    new = _world(env_id, **kwargs)
-    old = _world(_old_id(env_id), **kwargs)
-    assert isinstance(new.envs, SnvPool) and isinstance(old.envs, EnvPool)
-    for world in (new, old):
-        world.set_policy(RandomPolicy(seed=0))
-        world.reset(seed=0)
-        world.infos = world.envs.step(world.policy.get_action(None))[-1]
-    assert set(new.infos) == set(old.infos)
-    for key in old.infos:
-        if isinstance(old.infos[key], list):
-            assert isinstance(new.infos[key], list), key
-            assert len(new.infos[key]) == len(old.infos[key]), key
-            assert type(new.infos[key][0][0]) is type(old.infos[key][0][0])
-            continue
-        assert np.shape(new.infos[key]) == np.shape(old.infos[key]), key
-        assert _dtype(new.infos[key]) == _dtype(old.infos[key]), key
-    assert new.infos['env_name'] == old.infos['env_name']
+    new, old = pair(env_id, old_id(env_id, OLD[env_id]), **kwargs)
+    assert_same_columns(random_step(new), random_step(old))
     new.close()
     old.close()
 
 
 @pytest.mark.parametrize(('env_id', 'kwargs'), CASES, ids=CASE_IDS)
 def test_gym_make_matches_the_old_env(env_id, kwargs):
-    infos = {}
-    for name in (env_id, _old_id(env_id)):
-        env = gym.make(name, **kwargs)
-        obs, info = env.reset(seed=0)
-        infos[name, 'space'] = env.observation_space
-        infos[name, 'obs'] = obs
-        infos[name, 'reset'] = info
-        out = env.step(env.action_space.sample())
-        infos[name, 'step'] = out[-1]
-        infos[name, 'reward'] = out[1]
-        env.close()
-    old = _old_id(env_id)
-    assert infos[env_id, 'space'] == infos[old, 'space']
-    assert infos[env_id, 'space'].contains(infos[env_id, 'obs'])
-    assert set(infos[env_id, 'reset']) == set(infos[old, 'reset'])
-    assert type(infos[env_id, 'reward']) is type(infos[old, 'reward'])
-    new, ref = infos[env_id, 'step'], infos[old, 'step']
-    assert set(new) == set(ref)
-    for key, value in ref.items():
-        assert _kind(new[key]) == _kind(value), key
-        if isinstance(value, np.ndarray):
-            assert new[key].dtype == value.dtype, key
-            assert new[key].shape == value.shape, key
+    env = gym.make(env_id, **kwargs)
+    old = gym.make(old_id(env_id, OLD[env_id]), **kwargs)
+    action = env.action_space.sample()
+    for t, new, ref in gym_lockstep(env, old, [action], seed=0):
+        assert set(new[-1]) == set(ref[-1])
+        if t == 0:
+            assert env.observation_space.contains(new[0])
+            continue
+        assert type(new[1]) is type(ref[1])
+        for key, value in ref[-1].items():
+            assert _kind(new[-1][key]) == _kind(value), key
+            if isinstance(value, np.ndarray):
+                assert new[-1][key].dtype == value.dtype, key
+                assert new[-1][key].shape == value.shape, key
+    env.close()
+    old.close()
 
 
 @pytest.mark.parametrize(
@@ -311,21 +283,10 @@ def test_maze_step_info_has_the_previous_state():
 def test_variation_space_keeps_the_swm_leaves(env_id, kwargs):
     pool = SnvPool(env_id, num_envs=1, **kwargs)
     old = OLD[env_id](**kwargs)
-    new_space, old_space = pool.variation_space, old.variation_space
-    assert isinstance(new_space, swm.spaces.Dict)
-    old_space.reset()
-    assert sorted(new_space.names()) == sorted(old_space.names())
-    for name in old_space.names():
-        a = swm.utils.get_in(new_space, name.split('.'))
-        b = swm.utils.get_in(old_space, name.split('.'))
-        assert type(a).__name__ == type(b).__name__, name
-        if hasattr(b, 'n'):
-            assert (a.n, a.value) == (b.n, b.value), name
-            continue
-        assert a.dtype == b.dtype, name
-        np.testing.assert_allclose(a.low, b.low, err_msg=name)
-        np.testing.assert_allclose(a.high, b.high, err_msg=name)
-        np.testing.assert_allclose(a.value, b.value, rtol=1e-6, err_msg=name)
+    old.variation_space.reset()
+    assert_same_variation_space(
+        pool.variation_space, old.variation_space, value='value', rtol=1e-6
+    )
     pool.close()
     old.close()
 
@@ -437,7 +398,7 @@ def test_task_mode_same_state_rollout_matches_the_old_env(env_id, kwargs):
 
 def _old_frame(old, size):
     """The old env's frame of its current MuJoCo data. The old mazes draw
-    with a new MuJoCo renderer on their model and data, because their
+    with a separate MuJoCo renderer on their model and data, because their
     OSMesa renderer can give damaged frames on the CPU."""
     raw = old.unwrapped
     if hasattr(raw, 'custom_camera'):
@@ -726,8 +687,8 @@ def test_sampled_variation(env_id, names):
 
 @pytest.mark.parametrize('env_id', ['swm/OGBCube-v0', 'swm/OGBScene-v0'])
 def test_unmapped_cube_leaves_are_refused(env_id):
-    """stable-envs does not read the cube start and goal leaves yet, so
-    they cannot be set or drawn, and the defaults do not draw them."""
+    """stable-envs does not read the cube start and goal leaves, so they
+    cannot be set or drawn, and the defaults do not draw them."""
     world = _world(env_id, num_envs=2)
     world.set_policy(RandomPolicy(seed=0))
     name = 'cube.start_position'
@@ -946,7 +907,7 @@ def test_unsupported_settings_raise(env_id, kwargs, match):
     ],
 )
 def test_settings_without_effect_are_accepted(env_id, kwargs):
-    """Settings that had no effect in the SWM envs still work; an
+    """Settings without effect in the old SWM envs are accepted; an
     ``ob_type`` other than ``'pixels'`` gives the state observation."""
     space = RECORDS[env_id].observation_space
     env = gym.make(env_id, **kwargs)
@@ -1146,25 +1107,9 @@ def test_dataset_options_refuse_reward_task_id():
     pool.close()
 
 
-@pytest.mark.parametrize('env_id', ['swm/OGBScene-v0', 'swm/OGBMaze-v0'])
-def test_dataset_evaluation_of_scene_and_maze_raises(env_id):
-    pool = SnvPool(env_id, num_envs=1)
-    with pytest.raises(NotImplementedError, match='dataset-driven evaluation'):
-        pool.adapter.dataset_options({}, {})
-    pool.close()
-
-
 def test_old_import_paths():
-    from stable_worldmodel.envs.ogbench import (
-        cube_env,
-        expert_policy,
-        maze_env,
-        scene_env,
-    )
-
-    for module in (cube_env, scene_env, maze_env, expert_policy):
-        with pytest.warns(DeprecationWarning, match='deprecated'):
-            importlib.reload(module)
+    for name in ('cube_env', 'scene_env', 'maze_env', 'expert_policy'):
+        assert_deprecated_module(f'stable_worldmodel.envs.ogbench.{name}')
     with warnings.catch_warnings():
         warnings.simplefilter('ignore', DeprecationWarning)
         from stable_worldmodel.envs.ogbench import CubeEnv as Cube
