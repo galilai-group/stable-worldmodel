@@ -563,6 +563,8 @@ class SnvPool:
         )
 
     def _action_space(self) -> gym.Space:
+        if self.record.action_space is not None:
+            return self.record.action_space
         spec = self.env.action_spec
         if not spec.dtype.is_floating_point:
             low = int(np.asarray(spec.low).reshape(-1)[0])
