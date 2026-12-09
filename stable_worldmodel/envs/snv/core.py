@@ -1079,6 +1079,8 @@ class Record:
         action_dtype: dtype of a continuous action space, or None for the
             dtype of the stable-envs action. The action space is discrete
             when the stable-envs action dtype is not floating.
+        action_space: Action space of one env, or None to build it from
+            the stable-envs action.
         adapter: The :class:`Adapter` class of the id.
     """
 
@@ -1091,6 +1093,7 @@ class Record:
     goal: bool = False
     render_size: int | tuple[int, int] = 224
     action_dtype: Any = None
+    action_space: gym.Space | None = None
     adapter: type[Adapter] = Adapter
 
 

@@ -21,6 +21,7 @@ from stable_worldmodel.envs.snv.core import (
 )
 
 _WS = 512
+_ACTION_SPACE = gym.spaces.Box(-1.0, 1.0, (2,), np.float32)
 DEFAULT_VARIATIONS = (
     'agent.start_position',
     'block.start_position',
@@ -50,7 +51,7 @@ class PushTAdapter(Adapter):
     ``block_cog`` and ``damping`` pass to stable-envs as they are
     (``damping`` None or 0 keeps Pymunk's damping at 0).
     ``relative=False`` makes an action the target position of the agent in
-    pixels; the action space is then ``[0, 512]``, as in Diffusion Policy.
+    pixels. The action space is ``[-1, 1]`` for both values of ``relative``.
     ``init_value`` sets the defaults of the variation leaves, which have
     the SWM names. The ``state`` and ``goal_state`` reset options take one
     value for every env or one value per env.
@@ -69,9 +70,11 @@ class PushTAdapter(Adapter):
             kwargs['relative'] = bool(kwargs['relative'])
         resolution = kwargs.pop('resolution', None)
         config = super().configure(kwargs)
-        if resolution is None:
-            return config
-        record = replace(config.record, render_size=int(resolution))
+        record = config.record
+        if resolution is not None:
+            record = replace(record, render_size=int(resolution))
+        if kwargs.get('relative') is False:
+            record = replace(record, action_space=_ACTION_SPACE)
         return replace(config, record=record)
 
     def reset_options(self, options, rows, state):
