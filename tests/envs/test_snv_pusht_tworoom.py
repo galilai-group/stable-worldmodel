@@ -207,9 +207,9 @@ def test_pusht_settings_match_the_old_env(kwargs):
 
 def test_pusht_absolute_action_space():
     pool = SnvPool('swm/PushT-v1', num_envs=2, relative=False)
-    space = pool.single_action_space
-    np.testing.assert_array_equal(space.low, [0, 0])
-    np.testing.assert_array_equal(space.high, [512, 512])
+    old = OldPushT(relative=False)
+    assert pool.single_action_space == old.action_space
+    old.close()
     pool.close()
 
 
