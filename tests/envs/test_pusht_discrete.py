@@ -168,6 +168,12 @@ def test_spaces_match_the_old_env():
     old.close()
 
 
+def test_absolute_action_space_stays_discrete():
+    env = gym.make(ID, relative=False)
+    assert env.action_space == gym.spaces.MultiDiscrete([16, 16])
+    env.close()
+
+
 def test_gym_make_render_shape():
     for kwargs, size in (({}, 224), ({'resolution': 96}, 96)):
         env = gym.make(ID, **kwargs)

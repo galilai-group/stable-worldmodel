@@ -152,7 +152,9 @@ class PushTDiscreteAdapter(PushTAdapter):
                 'PushT-Discrete on stable-envs has fixed polar bins: '
                 'PolarQuantizer(16, 16, max_action_distance=1.0)'
             )
-        return super().configure(kwargs)
+        config = super().configure(kwargs)
+        record = replace(config.record, action_space=None)
+        return replace(config, record=record)
 
 
 PUSHT_DISCRETE = replace(
