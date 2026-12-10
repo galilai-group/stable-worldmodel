@@ -30,7 +30,7 @@ import mujoco  # noqa: E402
 import stable_worldmodel as swm  # noqa: E402
 from stable_worldmodel.envs.snv import RECORDS, SnvEnv  # noqa: E402
 from stable_worldmodel.envs.snv.ogbench import (  # noqa: E402
-    UNMAPPED_LEAVES,
+    CUBE_POSE,
     set_new_target,
 )
 from stable_worldmodel.policy import OGBenchExpert, RandomPolicy  # noqa: E402
@@ -669,7 +669,7 @@ def test_sampled_variation(env_id, names):
         n
         for n in space.names()
         if (names == ['all'] or n == names[0] or n.startswith(names[0] + '.'))
-        and (env_id == 'swm/OGBMaze-v0' or n not in UNMAPPED_LEAVES)
+        and (env_id == 'swm/OGBMaze-v0' or n not in CUBE_POSE)
     ]
     assert leaves
     for name in leaves:
@@ -686,31 +686,44 @@ def test_sampled_variation(env_id, names):
 
 
 @pytest.mark.parametrize('env_id', ['swm/OGBCube-v0', 'swm/OGBScene-v0'])
-def test_unmapped_cube_leaves_are_refused(env_id):
-    """stable-envs does not read the cube start and goal leaves, so they
-    cannot be set or drawn, and the defaults do not draw them."""
-    world = _world(env_id, num_envs=2)
-    world.set_policy(RandomPolicy(seed=0))
-    name = 'cube.start_position'
-    leaf = swm.utils.get_in(world.envs.variation_space, name.split('.'))
-    with pytest.raises(NotImplementedError, match=name):
-        world.reset(seed=0, options={'variation': [name]})
-    with pytest.raises(NotImplementedError, match='cube.goal_yaw'):
-        world.reset(
-            seed=0, options={'variation_values': {'cube.goal_yaw': [1.0]}}
-        )
-    with pytest.raises(NotImplementedError, match=name):
-        SnvPool(env_id, num_envs=1, init_value={name: [[0.4, 0.1]]})
-    for names in (['all'], ['cube']):
-        world.reset(seed=0, options={'variation': names})
-        assert not any(
-            f'variation.{k}' in world.infos for k in UNMAPPED_LEAVES
-        )
-    world.reset(seed=1)
-    np.testing.assert_allclose(
-        world.envs.variation_values()[name], [leaf.init_value] * 2
+def test_task_mode_ignores_the_cube_pose_leaves(env_id):
+    pool = SnvPool(env_id, num_envs=2)
+    ref = SnvPool(env_id, num_envs=2)
+    _, infos = pool.reset(
+        seed=0,
+        options={
+            'variation': ['cube.start_position'],
+            'variation_values': {'cube.goal_yaw': [1.0]},
+        },
     )
-    world.close()
+    _, ref_infos = ref.reset(seed=0)
+    for key in ('privileged/block_0_pos', 'privileged/block_0_quat'):
+        np.testing.assert_array_equal(infos[key], ref_infos[key])
+    pool.close()
+    ref.close()
+
+
+@pytest.mark.parametrize('env_id', ['swm/OGBCube-v0', 'swm/OGBScene-v0'])
+def test_data_collection_places_the_cube_at_the_leaves(env_id):
+    pool = SnvPool(env_id, num_envs=2, mode='data_collection')
+    start = np.array([[[0.32, -0.05]], [[0.40, 0.10]]])
+    _, infos = pool.reset(
+        seed=0, options={'variation_values': {'cube.start_position': start}}
+    )
+    np.testing.assert_array_equal(
+        infos['privileged/block_0_pos'][:, 0, :2], start[:, 0]
+    )
+    pool.close()
+
+
+def test_cube_data_collection_draws_the_cube_pose():
+    pool = SnvPool('swm/OGBCube-v0', num_envs=2, mode='data_collection')
+    _, infos = pool.reset(seed=3)
+    np.testing.assert_array_equal(
+        infos['privileged/block_0_pos'][:, 0, :2],
+        pool.variation_values()['cube.start_position'][:, 0],
+    )
+    pool.close()
 
 
 def test_maze_state_option_sets_the_state():

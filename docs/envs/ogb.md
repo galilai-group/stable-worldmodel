@@ -20,10 +20,11 @@ Three environment families are available:
 
 The three ids run on stable-envs (see [Environments on stable-envs](../guides/stable_envs.md)), which keeps the physics, tasks, rewards and info of OGBench. Install them with the `ogbench` extra (`pip install 'stable-worldmodel[ogbench]'`). This extra needs MuJoCo 3.17, so you cannot install it together with the `env` extra.
 
+The Cube and Scene leaves `cube.start_position`, `cube.start_yaw`, `cube.goal_position` and `cube.goal_yaw` place the cube and its target in `mode='data_collection'`. A Cube reset in this mode draws them by default. In Scene, a reset places the cube only from the leaves that it names; the other values come from OGBench's draw. A task-mode reset ignores the four leaves, because the task sets the cube start and goal.
+
 These settings raise `NotImplementedError`:
 
 - Cube `env_type` other than `'single'`, and `multiview=True`.
-- The Cube and Scene variation leaves `cube.start_position`, `cube.start_yaw`, `cube.goal_position` and `cube.goal_yaw`. They stay in `variation_space`, but a reset or an `init_value` that names them raises the error. `'all'` and the `cube` group do not draw them. The cube start and the target come from OGBench's own draws.
 - The arena maze (`maze_type='arena'`), the ball maze (`maze_env_type='ball'`) and the humanoid teleport maze.
 - The maze arguments `maze_unit` and `maze_height` at values other than the defaults, and `physics_timestep`, `control_timestep` and `mode`.
 

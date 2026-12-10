@@ -16,7 +16,6 @@ from stable_worldmodel.envs.snv.core import (
     Renamed,
     first_column,
     frame_shape,
-    per_row,
     refused,
 )
 
@@ -29,16 +28,15 @@ ARM_BOUNDS = {
 }
 """OGBench's arm sampling bounds of Cube and Scene."""
 
-UNMAPPED_LEAVES = (
+CUBE_POSE = (
     'cube.goal_position',
     'cube.goal_yaw',
     'cube.start_position',
     'cube.start_yaw',
 )
-"""Cube and Scene leaves of the SWM envs that stable-envs does not read:
-it places the cube and its target as OGBench does. A reset or an
-``init_value`` that names them raises ``NotImplementedError``, and
-``'all'`` and the ``cube`` group leave them out."""
+"""Cube and Scene leaves that place the cube and its target in
+``mode='data_collection'``. A task-mode reset ignores them, as the SWM envs
+do."""
 
 _TARGET_TASKS = {
     'Cube': np.array(['cube', 'button', 'drawer', 'window'], object),
@@ -161,32 +159,25 @@ def _legacy_set_new_target(pool, index):
     return call
 
 
-def _refuse_unmapped(names, where: str) -> None:
-    named = sorted(set(names) & set(UNMAPPED_LEAVES))
-    if named:
-        raise NotImplementedError(
-            f'{where}: stable-envs places the cube and its target as OGBench '
-            f'does and does not read the variation leaves {named}, so they '
-            'cannot be set or drawn'
-        )
-
-
 class _ManipulationVariation(Renamed):
-    """The Cube and Scene leaves; :data:`UNMAPPED_LEAVES` are refused."""
+    """The Cube and Scene leaves; a task-mode reset leaves out
+    :data:`CUBE_POSE`."""
+
+    task_mode = True
 
     def expand(self, names) -> list[str]:
-        if isinstance(names, list | tuple):
-            _refuse_unmapped(names, 'variation')
-        return [n for n in super().expand(names) if n not in UNMAPPED_LEAVES]
-
-    def set_init_value(self, values) -> None:
-        _refuse_unmapped(values, 'init_value')
-        super().set_init_value(values)
+        names = super().expand(names)
+        if self.task_mode:
+            names = [n for n in names if n not in CUBE_POSE]
+        return names
 
     def options(self, options, rows, seeds, given):
-        _refuse_unmapped(
-            options.get('variation_values') or {}, 'variation_values'
-        )
+        values = options.get('variation_values')
+        if self.task_mode and values:
+            options = dict(options)
+            options['variation_values'] = {
+                k: v for k, v in values.items() if k not in CUBE_POSE
+            }
         return super().options(options, rows, seeds, given)
 
 
@@ -261,12 +252,17 @@ class ManipulationAdapter(Adapter):
 
     def make_variation(self):
         leaves = _LEAVES + (('lock_color',) if self.cell == 'Scene' else ())
-        return _ManipulationVariation(
+        task_mode = getattr(self, 'mode', 'task') == 'task'
+        # The SWM Cube env draws the cube pose at every reset.
+        default = CUBE_POSE if self.cell == 'Cube' and not task_mode else ()
+        variation = _ManipulationVariation(
             dict(zip(leaves, leaves, strict=True)),
             pinned=('agent.ee_start_position',),
-            default=(),
+            default=default,
             dtype=np.float64,
         )
+        variation.task_mode = task_mode
+        return variation
 
     def configure(self, kwargs) -> Config:
         kwargs = dict(kwargs)
@@ -295,6 +291,7 @@ class ManipulationAdapter(Adapter):
         }
         self.timestep = kwargs.get('control_timestep', 0.05)
         self.mode = kwargs.get('mode', 'task')
+        self.variation = self.make_variation()
         self.reward_task_id = kwargs.get('reward_task_id')
         kwargs['init_value'] = {
             **self.defaults,
@@ -534,38 +531,10 @@ class MazeAdapter(Adapter):
                     f'the state reset option must have shape ({width},) '
                     f'or (num_envs, {width})'
                 )
+            nq = sum(n for _, n in self.qpos)
+            options['qpos'] = value[..., :nq]
+            options['qvel'] = value[..., nq:]
         return options
-
-    def after_reset(self, state, options, rows):
-        # The stable-envs mazes have no qpos and qvel reset options, so the
-        # state option goes into the State fields.
-        if 'state' not in options:
-            return state
-        import stable_envs as snv
-
-        values = per_row(
-            options['state'], rows, (self.state_width,), np.float64
-        )
-        state = state.clone()
-        pick = torch.as_tensor(rows, device=state.device)
-        start = 0
-        parts = {'qpos': [], 'qvel': []}
-        for key, fields in (('qpos', self.qpos), ('qvel', self.qvel)):
-            for name, n in fields:
-                value = snv.get_field(state, name)
-                row = torch.as_tensor(values[:, start : start + n]).to(value)
-                value[pick] = row[pick]
-                snv.set_field(state, name, value)
-                parts[key].append(value)
-                start += n
-        # After a reset, OGBench's previous qpos and qvel are those of the
-        # reset.
-        for key, part in parts.items():
-            name = f'output/prev_{key}'
-            prev = snv.get_field(state, name)
-            prev[pick] = torch.cat(part, -1)[pick].to(prev)
-            snv.set_field(state, name, prev)
-        return state
 
     def columns(self, state, out, source, rows):
         self._success = None
@@ -629,7 +598,7 @@ __all__ = [
     'RECORDS',
     'SCENE',
     'SceneAdapter',
-    'UNMAPPED_LEAVES',
+    'CUBE_POSE',
     'normalize_action',
     'set_new_target',
 ]
