@@ -719,9 +719,11 @@ def test_data_collection_places_the_cube_at_the_leaves(env_id):
 def test_cube_data_collection_draws_the_cube_pose():
     pool = SnvPool('swm/OGBCube-v0', num_envs=2, mode='data_collection')
     _, infos = pool.reset(seed=3)
-    np.testing.assert_array_equal(
+    # The variation column holds the leaf in float32.
+    np.testing.assert_allclose(
         infos['privileged/block_0_pos'][:, 0, :2],
         pool.variation_values()['cube.start_position'][:, 0],
+        rtol=1e-7,
     )
     pool.close()
 
