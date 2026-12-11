@@ -5,6 +5,7 @@ from collections.abc import Callable
 
 import numpy as np
 import torch
+from gymnasium.spaces import Box
 from torchvision import tv_tensors
 
 from stable_worldmodel.buffer import HistoryBuffer
@@ -375,6 +376,24 @@ class WorldModelPolicy(BasePolicy):
         """Receding horizon in environment steps (with frameskip)."""
         return self.cfg.receding_horizon * self.cfg.action_block
 
+    def _planning_action_space(self, action_space: Any) -> Any:
+        """The action space the solver plans in.
+
+        With an ``'action'`` scaler, the solver searches normalized actions and
+        ``get_action`` maps the plan back with ``inverse_transform``, so a solver
+        that clips its candidates (e.g. iCEM) needs the env bounds in that space.
+        The scalers are per-dimension and increasing, so the bounds map directly.
+        """
+        if 'action' not in self.process or not isinstance(action_space, Box):
+            return action_space
+        low = np.asarray(self.process['action'].transform(action_space.low))
+        high = np.asarray(self.process['action'].transform(action_space.high))
+        return Box(
+            low=np.minimum(low, high).astype(action_space.dtype),
+            high=np.maximum(low, high).astype(action_space.dtype),
+            dtype=action_space.dtype,
+        )
+
     def set_env(self, env: Any) -> None:
         """Configure the policy and solver for the given environment.
 
@@ -384,7 +403,9 @@ class WorldModelPolicy(BasePolicy):
         self.env = env
         n_envs = getattr(env, 'num_envs', 1)
         self.solver.configure(
-            action_space=env.action_space, n_envs=n_envs, config=self.cfg
+            action_space=self._planning_action_space(env.action_space),
+            n_envs=n_envs,
+            config=self.cfg,
         )
         self._action_buffer = [
             deque(maxlen=self.flatten_receding_horizon) for _ in range(n_envs)
