@@ -49,11 +49,28 @@ def resize_frames(
 ) -> torch.Tensor:
     """``(n, H, W, 3)`` frames resized to ``shape`` with antialiasing.
 
+    Nearest, bilinear and bicubic resize the batch in one call on the device
+    of ``frames``. The other PIL filters resize each frame with PIL on the
+    CPU.
+
     Args:
         frames: ``(n, h, w, 3)`` uint8 frames.
         shape: ``(H, W)`` of the result.
-        resample: PIL resample constant: nearest, bilinear or bicubic.
+        resample: PIL resample constant.
     """
+    if resample not in _INTERPOLATION:
+        from PIL import Image
+
+        height, width = shape
+        out = np.stack(
+            [
+                np.asarray(
+                    Image.fromarray(f).resize((width, height), resample)
+                )
+                for f in frames.cpu().numpy()
+            ]
+        )
+        return torch.from_numpy(out).to(frames.device)
     from torchvision.transforms.v2 import InterpolationMode
     from torchvision.transforms.v2.functional import resize
 
@@ -445,6 +462,70 @@ def stack_options(options, rows: np.ndarray) -> dict:
     return out
 
 
+def _group_values(group: str, leaves, values, batch: int) -> np.ndarray:
+    """``variation.<group>`` as ``MegaWrapper`` gives it: one nested dict of
+    the leaf values for each env."""
+    out = np.empty(batch, dtype=object)
+    for i in range(batch):
+        tree: dict = {}
+        for leaf in leaves:
+            *parents, name = leaf[len(group) + 1 :].split('.')
+            node = tree
+            for part in parents:
+                node = node.setdefault(part, {})
+            node[name] = values[leaf][i].copy()
+        out[i] = tree
+    return out
+
+
+def _row(buf, i: int):
+    if isinstance(buf, list):
+        return buf[i][0]
+    value = buf[i, 0]
+    return value.numpy() if torch.is_tensor(value) else value
+
+
+def _put(infos: dict, key: str, i: int, value) -> None:
+    buf = infos.get(key)
+    if buf is None:
+        sample = np.asarray(value)
+        b = len(next(iter(infos.values())))
+        if sample.dtype == object or sample.dtype.kind in 'US':
+            buf = [[None] for _ in range(b)]
+        else:
+            buf = np.zeros((b, 1, *sample.shape), sample.dtype)
+        infos[key] = buf
+    if isinstance(buf, list):
+        buf[i][0] = value
+    elif torch.is_tensor(buf):
+        buf[i, 0] = torch.as_tensor(np.asarray(value))
+    else:
+        buf[i, 0] = value
+
+
+class _RowEnv(gym.Env):
+    """One env of a :class:`SnvPool` as a Gymnasium env, under the
+    ``extra_wrappers``. The pool resets and steps the env first; ``reset``
+    and ``step`` return its outputs."""
+
+    metadata = {'render_modes': ['rgb_array']}
+    render_mode = 'rgb_array'
+
+    def __init__(self, pool: SnvPool):
+        self.observation_space = pool.single_observation_space
+        self.action_space = pool.single_action_space
+        self.out: tuple = ()
+
+    def reset(self, *, seed=None, options=None):
+        return self.out
+
+    def step(self, action):
+        return self.out
+
+    def render(self):
+        return self.out[-1].get('pixels')
+
+
 class SnvPool:
     """``EnvPool`` interface over one ``stable_envs`` environment.
 
@@ -461,27 +542,36 @@ class SnvPool:
     ``MegaWrapper`` resized each frame with PIL. A reset draws frames only for the envs
     that reset.
 
+    ``extra_wrappers`` wrap one Gymnasium view of each env. After each reset
+    or step, the pool gives the info of each env to its wrappers and keeps
+    what they return. Wrappers that change the info, the frames, the reward
+    or the flags work, such as the wrappers of
+    :mod:`stable_worldmodel.wrapper.visual`. A wrapper cannot change the
+    action, because the batch steps before the wrappers run.
+
     Args:
         env_name: ``swm/*`` id with a record in
             :data:`stable_worldmodel.envs.snv.RECORDS`.
         image_shape: ``(H, W)`` of ``pixels`` and ``goal``. None records no
             ``pixels`` and keeps ``goal`` at the size it is drawn.
         max_episode_steps: Steps after which an env is truncated, or None.
-        image_resample: ``'nearest'``, ``'bilinear'`` (default) or
-            ``'bicubic'``, or the PIL constant of one of them. It applies
-            only when the frames are resized.
+        image_resample: PIL resample filter, by name or constant;
+            ``'bilinear'`` by default. It applies only when the frames are
+            resized. Filters other than nearest, bilinear and bicubic
+            resize each frame with PIL on the CPU, with a warning.
         image_transform: Callable applied to ``pixels``. It gets the
             ``(n, 3, H, W)`` uint8 batch; if it fails on a batch, it gets
             each frame as a PIL image, as in ``MegaWrapper``, with a
             warning.
         goal_transform: Callable applied to ``goal``, as ``image_transform``.
+        extra_wrappers: ``gym.Wrapper`` factories, applied to each env as
+            ``World`` applies them after ``MegaWrapper``.
         device: Device of the stable-envs environment, ``'cpu'`` by
             default; ``'cuda'`` is an opt-in.
         **kwargs: SWM constructor arguments of the id.
 
     Raises:
-        ValueError: If ``image_resample`` has no batched equivalent and the
-            frames are resized.
+        NotImplementedError: If an extra wrapper is a ``gym.ActionWrapper``.
     """
 
     def __init__(
@@ -493,6 +583,7 @@ class SnvPool:
         image_resample: str | int | None = None,
         image_transform: Callable | None = None,
         goal_transform: Callable | None = None,
+        extra_wrappers: list | None = None,
         device: str = 'cpu',
         **kwargs: Any,
     ):
@@ -526,10 +617,13 @@ class SnvPool:
         drawn = tuple(self.env.frame_spec.shape[:2])
         if image_shape is not None and image_shape != drawn:
             if self._resample not in _INTERPOLATION:
-                raise ValueError(
-                    f'{env_name}: image_resample must be nearest, bilinear '
-                    'or bicubic when frames are resized; lanczos, box and '
-                    'hamming have no batched resize'
+                warnings.warn(
+                    f'{env_name}: image_resample {image_resample!r} has no '
+                    'batched resize, so each frame is resized with PIL on '
+                    'the CPU. This is much slower than nearest, bilinear or '
+                    'bicubic, which resize the whole batch in one call.',
+                    UserWarning,
+                    stacklevel=3,
                 )
         self._transforms = {'pixels': image_transform, 'goal': goal_transform}
         self._batched = {'pixels': True, 'goal': True}
@@ -537,12 +631,12 @@ class SnvPool:
         self._steps = np.zeros(num_envs, dtype=np.int64)
         self._ids = np.zeros(num_envs, dtype=np.int64)
         self._watch: list[str] = []
+        self._groups: dict[str, list[str]] = {}
         self._render_states = callable(
             getattr(self.env, 'to_render_state', None)
         )
         self._last_columns: dict[str, Any] = {}
         self._frame_cache: dict[tuple, tuple[torch.Tensor, float]] = {}
-        self._warned_callables = False
         self._state = None
         self._source = None
         self._snapshot: dict[str, np.ndarray] = {}
@@ -561,6 +655,24 @@ class SnvPool:
         self.observation_space = gym.vector.utils.batch_space(
             self.single_observation_space, num_envs
         )
+        self._wrapped = [
+            self._wrap(_RowEnv(self), extra_wrappers or ())
+            for _ in range(num_envs if extra_wrappers else 0)
+        ]
+
+    def _wrap(self, env: gym.Env, factories) -> gym.Env:
+        for make in factories:
+            env = make(env)
+        node = env
+        while isinstance(node, gym.Wrapper):
+            if isinstance(node, gym.ActionWrapper):
+                raise NotImplementedError(
+                    f'{self.spec.id}: {type(node).__name__} is a '
+                    'gym.ActionWrapper; the batch steps before the extra '
+                    'wrappers run, so they cannot change the action'
+                )
+            node = node.env
+        return env
 
     def _action_space(self) -> gym.Space:
         if self.record.action_space is not None:
@@ -674,6 +786,7 @@ class SnvPool:
         values, given = self._seeds(seed)
         if (rows & given).any():
             self._reseed(values[rows & given])
+        given_options = options
         options = stack_options(options, rows)
         watch = options.get('variation')
         previous = None if self._state is None else self.state
@@ -699,7 +812,13 @@ class SnvPool:
         self.adapter.variation.commit(pending)
         self.seeds[rows & given] = values[rows & given]
         if watch is not None:
-            self._watch = self.adapter.variation.expand(watch)
+            variation = self.adapter.variation
+            self._watch = variation.expand(watch)
+            self._groups = {}
+            for name in watch:
+                leaves = variation.expand([name])
+                if name != 'all' and leaves != [name]:
+                    self._groups[name] = leaves
         idx = np.flatnonzero(rows)
         snap = self._read_variation(rows)
         self._steps[idx] = 0
@@ -716,6 +835,19 @@ class SnvPool:
             terminated=np.zeros(b, bool),
             truncated=np.zeros(b, bool),
         )
+        if self._wrapped:
+            per_env = (
+                given_options if isinstance(given_options, list) else None
+            )
+            for i in idx:
+                env = self._wrapped[i]
+                env.unwrapped.out = (None, self._info_of(i))
+                _, info = env.reset(
+                    seed=int(values[i]) if given[i] else None,
+                    options=per_env[i] if per_env else given_options,
+                )
+                for k, v in info.items():
+                    _put(self._infos, k, i, v)
         return None, dict(self._infos)
 
     def step(
@@ -772,6 +904,8 @@ class SnvPool:
             terminated=terminated,
             truncated=truncated,
         )
+        if self._wrapped:
+            self._step_wrapped(idx, held, reward, terminated, truncated)
         return (
             None,
             reward.astype(np.float32),
@@ -779,6 +913,33 @@ class SnvPool:
             truncated,
             dict(self._infos),
         )
+
+    def _info_of(self, i: int) -> dict:
+        """The info of env ``i``, as one Gymnasium env gives it."""
+        return {k: _row(buf, i) for k, buf in self._infos.items()}
+
+    def _step_wrapped(self, idx, actions, reward, terminated, truncated):
+        """Give the step of each env in ``idx`` to its extra wrappers and
+        keep what they return."""
+        for i in idx:
+            env = self._wrapped[i]
+            env.unwrapped.out = (
+                None,
+                float(reward[i]),
+                bool(terminated[i]),
+                bool(truncated[i]),
+                self._info_of(i),
+            )
+            _, reward[i], terminated[i], truncated[i], info = env.step(
+                actions[i]
+            )
+            info.update(
+                reward=reward[i],
+                terminated=terminated[i],
+                truncated=truncated[i],
+            )
+            for k, v in info.items():
+                _put(self._infos, k, i, v)
 
     def update_state(
         self, state, rows=None, snap: bool = False, write: bool = True
@@ -821,22 +982,22 @@ class SnvPool:
         """Reset options of each env from its dataset rows, with
         :meth:`Adapter.dataset_options`.
 
-        Warns once when ``callables`` has methods that the mapping does not
-        do (``Adapter.dataset_callables``): ``evaluate`` does not call them
-        on these ids.
+        Raises:
+            NotImplementedError: If ``callables`` has a method that the
+                mapping does not do (``Adapter.dataset_callables``). These
+                ids have no SWM env object to call it on.
         """
         methods = sorted(
             {spec['method'] for spec in callables or ()}
             - set(self.adapter.dataset_callables)
         )
-        if methods and not self._warned_callables:
-            self._warned_callables = True
-            warnings.warn(
-                f'{self.spec.id}: evaluate(dataset=...) does not call the '
-                f'callables {methods}; the env starts from the dataset row '
-                'with the reset options of its dataset mapping',
-                UserWarning,
-                stacklevel=3,
+        if methods:
+            raise NotImplementedError(
+                f'{self.spec.id}: evaluate(dataset=...) cannot call '
+                f'{methods}. This id runs on one batched stable-envs env, '
+                'which has no SWM env object to call them on. Its dataset '
+                'mapping starts each env with reset options and does '
+                f'{sorted(self.adapter.dataset_callables)}.'
             )
         return [
             self.adapter.dataset_options(init, goal, callables)
@@ -1060,6 +1221,10 @@ class SnvPool:
             )
         for key in self._watch:
             moved[f'variation.{key}'] = self._snapshot[key]
+        for group, leaves in self._groups.items():
+            moved[f'variation.{group}'] = _group_values(
+                group, leaves, self._snapshot, b
+            )
         if elapsed is not None:
             seconds = np.zeros(b)
             if self._infos is not None and 'render_time' in self._infos:
