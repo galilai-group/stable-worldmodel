@@ -10,7 +10,7 @@ external_links:
 
 A collection of 3D contact-rich manipulation environments built using the [Gymnasium Robotics](https://github.com/Farama-Foundation/Gymnasium-Robotics) API. The environments use the [MuJoCo](https://mujoco.org/) physics engine to simulate diverse robotic kinematics, explicitly tracking continuous-control primitives like reaching, pushing, sliding, and pick-and-place dynamics.
 
-The Fetch ids run on stable-envs (see [Environments on stable-envs](../guides/stable_envs.md)) and keep the Gymnasium-Robotics dynamics, rewards, observations and time limit. Install the `fetch` extra:
+The Fetch ids run on [stable-envs](https://github.com/galilai-group/stable-envs) and keep the Gymnasium-Robotics dynamics, rewards, observations and time limit. Install the `fetch` extra:
 
 ```bash
 pip install 'stable-worldmodel[fetch]'
