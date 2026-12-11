@@ -1,8 +1,37 @@
+import importlib
+from collections.abc import Mapping
+
 from gymnasium.envs import registration
 
 
 WORLDS = set()
 DISCRETE_WORLDS = set()
+
+
+def lazy_exports(package: str, names: Mapping[str, str]):
+    """Module ``__getattr__`` that imports each name from its submodule on
+    first access.
+
+    Use it as ``__getattr__ = lazy_exports(__name__, {'PushT': 'env'})``
+    in a package ``__init__``, so that importing the package does not
+    import its submodules.
+
+    Args:
+        package: ``__name__`` of the package.
+        names: ``{name: submodule}``, with the submodule relative to the
+            package.
+    """
+    names = dict(names)
+
+    def __getattr__(name):
+        if name not in names:
+            raise AttributeError(
+                f'module {package!r} has no attribute {name!r}'
+            )
+        module = importlib.import_module(f'{package}.{names[name]}')
+        return getattr(module, name)
+
+    return __getattr__
 
 
 def register(id, entry_point, discrete=False, **kwargs):
@@ -23,17 +52,20 @@ def register(id, entry_point, discrete=False, **kwargs):
 
 register(
     id='swm/PushT-v1',
-    entry_point='stable_worldmodel.envs.pusht.env:PushT',
+    entry_point='stable_worldmodel.envs.snv:SnvEnv',
+    kwargs={'env_name': 'swm/PushT-v1'},
 )
 
 register(
     id='swm/SimplePointMaze-v0',
-    entry_point='stable_worldmodel.envs.simple_point_maze:SimplePointMazeEnv',
+    entry_point='stable_worldmodel.envs.snv:SnvEnv',
+    kwargs={'env_name': 'swm/SimplePointMaze-v0'},
 )
 
 register(
     id='swm/TwoRoom-v1',
-    entry_point='stable_worldmodel.envs.two_room.env:TwoRoomEnv',
+    entry_point='stable_worldmodel.envs.snv:SnvEnv',
+    kwargs={'env_name': 'swm/TwoRoom-v1'},
 )
 
 register(
@@ -118,7 +150,8 @@ register(
 
 register(
     id='swm/Piecewise-v0',
-    entry_point='stable_worldmodel.envs.piecewise.piecewise_env:PiecewiseEnv',
+    entry_point='stable_worldmodel.envs.snv:SnvEnv',
+    kwargs={'env_name': 'swm/Piecewise-v0'},
 )
 
 _GYM_CONTROL = 'stable_worldmodel.envs.gymnasium_control'
