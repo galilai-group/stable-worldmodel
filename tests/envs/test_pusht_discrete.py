@@ -1,0 +1,304 @@
+"""swm/PushT-Discrete-v1 on stable-envs against the old SWM env.
+
+The same-state tests start the old env in the state of the new env, write
+the new state into the old env before each step, and step both with the
+same polar bins, so each step compares one transition from the same state.
+The old env gets the bins as integers: ``PushTWeakPolicy`` gives float32
+bins, and the old quantizer then computes the offset in float32.
+"""
+
+import gymnasium as gym
+import numpy as np
+import pytest
+
+import stable_worldmodel as swm
+from stable_worldmodel.envs.quantizer import PolarQuantizer
+from stable_worldmodel.envs.snv import SnvEnv
+from stable_worldmodel.policy import PushTWeakPolicy
+from stable_worldmodel.world import SnvPool
+
+from ._snv import (
+    assert_deprecated_module,
+    assert_same_columns,
+    assert_same_info,
+    gym_lockstep,
+    lockstep,
+    mse,
+    old_id,
+    pair,
+    random_step,
+)
+from .legacy.pusht_discrete import PushTDiscrete
+from .test_snv_pusht_tworoom import (
+    FRAME_MSE,
+    TOLERANCE,
+    _dataset,
+    _old_values,
+    _pusht_rows,
+    _pusht_sync,
+    _step_errors,
+)
+
+ID = 'swm/PushT-Discrete-v1'
+N = 4
+OLD_ID = old_id(ID, PushTDiscrete)
+
+
+def _olds(pool, infos, **kwargs):
+    """One old env per env of ``pool``, in the state of that env."""
+    olds = []
+    for i in range(pool.num_envs):
+        old = PushTDiscrete(**kwargs)
+        old.reset(
+            seed=0,
+            options={
+                'variation': [],
+                'variation_values': _old_values(
+                    old.variation_space, pool.variation_values(), i
+                ),
+                'state': infos['state'][i, 0],
+                'goal_state': infos['goal_state'][i, 0],
+            },
+        )
+        olds.append(old)
+    return olds
+
+
+def _bins(actions):
+    """``actions`` as integer bins, which both envs take."""
+    return lambda infos: np.asarray(actions(infos)).astype(np.int64)
+
+
+def _rollout(pool, actions, steps, seed, **kwargs):
+    """Largest error of each value, contact steps and terminations."""
+    _, infos = pool.reset(seed=seed)
+    olds = _olds(pool, infos, **kwargs)
+    worst = {'reward': 0.0}
+    contacts = terminations = 0
+    # A row with a contact at reset keeps the Pymunk solver cache of the
+    # old env's own reset, so its first step is not compared.
+    first = infos['n_contacts'][:, 0] > 0
+    run = lockstep(pool, olds, _pusht_sync, _bins(actions), infos, steps)
+    for k, _, (_, _, terminated, _, infos), old_steps in run:
+        for i, old_step in enumerate(old_steps):
+            obs, old_reward, old_terminated, _, info = old_step
+            if not (k == 0 and first[i]):
+                errors = _step_errors(ID, infos, i, obs, info)
+                errors['reward'] = abs(infos['reward'][i, 0] - old_reward)
+                for name, v in errors.items():
+                    worst[name] = max(worst.get(name, 0.0), float(v))
+            assert bool(terminated[i]) == bool(old_terminated)
+            assert infos['n_contacts'][i, 0] == info['n_contacts']
+            terminations += bool(old_terminated)
+            contacts += info['n_contacts'] > 0
+    for old in olds:
+        old.close()
+    return worst, contacts, terminations
+
+
+def _expert(pool, seed):
+    policy = PushTWeakPolicy(dist_constraint=50, seed=seed)
+    policy.set_env(pool)
+    return policy.get_action
+
+
+def test_record():
+    assert gym.spec(ID).entry_point.endswith('snv:SnvEnv')
+    assert ID in swm.envs.DISCRETE_WORLDS
+
+
+def test_same_state_rollout_matches_the_old_env():
+    pool = SnvPool(ID, num_envs=N)
+    worst, contacts, _ = _rollout(pool, _expert(pool, 0), 200, 3)
+    assert contacts > 0
+    assert max(worst.values()) < TOLERANCE['swm/PushT-v1'], worst
+    pool.close()
+
+
+@pytest.mark.parametrize(
+    'kwargs',
+    [
+        {'block_cog': (5.0, -10.0)},
+        {'damping': 0},
+        {'damping': 0.5},
+        {'relative': False},
+    ],
+    ids=['block_cog', 'damping_0', 'damping', 'absolute'],
+)
+def test_pusht_settings_match_the_old_env(kwargs):
+    pool = SnvPool(ID, num_envs=2, **kwargs)
+    absolute = kwargs.get('relative') is False
+    if absolute:
+        rng = np.random.default_rng(1)
+
+        def actions(infos):
+            return rng.integers(0, 16, (2, 2))
+
+    else:
+        actions = _expert(pool, 1)
+    worst, contacts, _ = _rollout(pool, actions, 100, 7, **kwargs)
+    # An absolute target is the dequantized offset, near the corner, so the
+    # agent does not reach the block.
+    assert absolute or contacts > 0
+    assert max(worst.values()) < TOLERANCE['swm/PushT-v1'], worst
+    pool.close()
+
+
+def test_frames_against_the_old_renderer():
+    pool = SnvPool(ID, num_envs=N)
+    act = _bins(_expert(pool, 1))
+    _, infos = pool.reset(seed=5)
+    olds = _olds(pool, infos)
+    errors = []
+    for *_, old_steps in lockstep(pool, olds, _pusht_sync, act, infos, 12):
+        new = pool.env.render().numpy()
+        errors += [mse(new[i], old.render()) for i, old in enumerate(olds)]
+    # Measured 1.90.
+    assert np.mean(errors) < FRAME_MSE['swm/PushT-v1']
+    pool.close()
+
+
+def test_spaces_match_the_old_env():
+    env = gym.make(ID)
+    old = gym.make(OLD_ID)
+    assert env.action_space == old.action_space
+    assert env.action_space == gym.spaces.MultiDiscrete([16, 16])
+    assert env.observation_space == old.observation_space
+    env.close()
+    old.close()
+
+
+def test_absolute_action_space_stays_discrete():
+    env = gym.make(ID, relative=False)
+    assert env.action_space == gym.spaces.MultiDiscrete([16, 16])
+    env.close()
+
+
+def test_gym_make_render_shape():
+    for kwargs, size in (({}, 224), ({'resolution': 96}, 96)):
+        env = gym.make(ID, **kwargs)
+        env.reset(seed=0)
+        assert env.render().shape == (size, size, 3)
+        env.close()
+
+
+def test_info_columns_match_the_old_env():
+    new, old = pair(ID, OLD_ID)
+    assert_same_columns(random_step(new), random_step(old))
+    new.close()
+    old.close()
+
+
+@pytest.mark.parametrize('options', [None, {'variation': ['all']}])
+def test_gym_make_info_matches_the_old_env(options):
+    env, old = gym.make(ID), gym.make(OLD_ID)
+    steps = [np.array([3, 5])]
+    run = gym_lockstep(env, old, steps, seed=0, options=options, spaces=False)
+    for _, out, old_out in run:
+        assert_same_info(out[-1], old_out[-1], values=False)
+    env.close()
+    old.close()
+
+
+def test_actions_are_the_polar_bins():
+    pool = SnvPool(ID, num_envs=2)
+    _, infos = pool.reset(seed=0)
+    np.testing.assert_array_equal(infos['action'], np.iinfo(np.int64).min)
+    before = pool.state.agent.position.cpu().numpy().copy()
+    _, _, _, _, infos = pool.step(np.array([[0, 0], [15, 4]]))
+    assert infos['action'].dtype == np.int64
+    np.testing.assert_array_equal(infos['action'][:, 0], [[0, 0], [15, 4]])
+    moved = pool.state.agent.position.cpu().numpy() - before
+    assert (np.abs(moved) > 0).any()
+    pool.close()
+
+
+def test_quantizer_is_a_constant():
+    world = swm.World(ID, num_envs=2, image_shape=(8, 8))
+    world.reset(seed=0)
+    quantizer = world.envs.state.quantizer
+    assert isinstance(quantizer, PolarQuantizer)
+    assert quantizer.action_shape == (16, 16)
+    assert world.envs.state[1].quantizer is quantizer
+    env = gym.make(ID)
+    env.reset(seed=0)
+    assert env.unwrapped.quantizer.action_shape == (16, 16)
+    env.close()
+    world.close()
+
+
+@pytest.mark.parametrize(
+    'quantizer',
+    [
+        PolarQuantizer(8, 8, max_action_distance=1.0),
+        PolarQuantizer(16, 16, max_action_distance=2.0),
+    ],
+)
+def test_other_quantizers_raise(quantizer):
+    with pytest.raises(NotImplementedError, match='fixed polar bins'):
+        SnvPool(ID, num_envs=1, quantizer=quantizer)
+
+
+def test_init_value_sets_the_default_variation():
+    color = np.array([10, 200, 30], dtype=np.uint8)
+    pool = SnvPool(ID, num_envs=2, init_value={'background.color': color})
+    pool.reset(seed=0)
+    old = PushTDiscrete(init_value={'background.color': color})
+    old.reset(seed=0)
+    for row in pool.variation_values()['background.color']:
+        np.testing.assert_array_equal(
+            row, old.variation_space['background']['color'].value
+        )
+    pool.close()
+    old.close()
+
+
+def test_dataset_evaluation_with_several_envs():
+    n = 3
+    world = swm.World(
+        ID, num_envs=n, image_shape=(16, 16), max_episode_steps=4
+    )
+    world.set_policy(PushTWeakPolicy(seed=0))
+    seen = {}
+    reset = world.reset
+
+    def spy(seed=None, options=None):
+        reset(seed=seed, options=options)
+        seen['state'] = world.infos['state'][:, 0].copy()
+        seen['goal'] = world.infos['goal_state'][:, 0].copy()
+
+    world.reset = spy
+    episodes, starts = [2, 0, 1], [0, 1, 0]
+    results = world.evaluate(
+        dataset=_dataset('swm/PushT-v1'),
+        episodes_idx=episodes,
+        start_steps=starts,
+        goal_offset=2,
+        eval_budget=2,
+    )
+    init = np.stack([_pusht_rows(e, t) for e, t in zip(episodes, starts)])
+    goal = np.stack([_pusht_rows(e, t + 2) for e, t in zip(episodes, starts)])
+    np.testing.assert_array_equal(seen['goal'], goal)
+    for i in range(n):
+        old = PushTDiscrete()
+        obs, _ = old.reset(
+            seed=0, options={'state': init[i], 'goal_state': goal[i]}
+        )
+        np.testing.assert_allclose(seen['state'][i], obs['state'])
+        old.close()
+    assert results['episode_successes'].shape == (n,)
+    world.close()
+
+
+def test_old_import_paths():
+    old = assert_deprecated_module('stable_worldmodel.envs.pusht.env_discrete')
+    from stable_worldmodel.envs.pusht import PushTDiscrete as Shim
+
+    assert Shim is old.PushTDiscrete
+    with pytest.warns(DeprecationWarning, match='PushTDiscrete'):
+        env = Shim(None, None, None, False, 96)
+    assert isinstance(env, SnvEnv)
+    assert env.action_space == gym.spaces.MultiDiscrete([16, 16])
+    env.reset(seed=0)
+    assert env.render().shape == (96, 96, 3)
+    env.close()
