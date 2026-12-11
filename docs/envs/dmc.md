@@ -20,7 +20,7 @@ world = swm.World('swm/CheetahDMControl-v0', num_envs=4)
 world = swm.World('swm/CheetahDMControl-v0', num_envs=4, task='run-backward')
 ```
 
-These environments run on stable-envs; see [Environments on stable-envs](../guides/stable_envs.md). Install them with the `dmc` extra (`pip install 'stable-worldmodel[dmc]'`). This extra uses MuJoCo 3.17 and does not install together with the `env` and `fetch` extras.
+These environments run on [stable-envs](https://github.com/galilai-group/stable-envs). Install them with the `dmc` extra (`pip install 'stable-worldmodel[dmc]'`). This extra uses MuJoCo 3.17 and does not install together with the `env` and `fetch` extras.
 
 Physics runs on the CPU by default; pass `device='cuda'` to keep the state and the frames on the GPU. Frames are drawn at 224x224 and resized to `image_shape`.
 
