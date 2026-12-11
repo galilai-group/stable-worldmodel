@@ -80,8 +80,9 @@ class World:
     The ids in :data:`stable_worldmodel.envs.snv.RECORDS` run on one batched
     stable-envs environment instead: ``world.envs`` is a ``SnvPool`` that
     gives the same info columns, and policies read the state of every env
-    with ``policy.state``. These ids do not take ``pre_wrappers`` or
-    ``extra_wrappers``.
+    with ``policy.state``. These ids do not take ``pre_wrappers``.
+    ``extra_wrappers`` wrap one view of each env that gives its info, frames,
+    reward and flags; they cannot change the action.
 
     Attributes populated during a run:
         infos: Stacked info dict from the last reset/step. Tensor/array
@@ -142,10 +143,10 @@ class World:
         self.terminateds: np.ndarray | None = None
         self.truncateds: np.ndarray | None = None
         if env_name in RECORDS:
-            if pre_wrappers or extra_wrappers:
+            if pre_wrappers:
                 raise NotImplementedError(
                     f'{env_name} runs on stable-envs, which does not take '
-                    'Gymnasium wrappers'
+                    'pre_wrappers'
                 )
             self.envs = SnvPool(
                 env_name,
@@ -155,6 +156,7 @@ class World:
                 image_resample=image_resample,
                 image_transform=image_transform,
                 goal_transform=goal_transform,
+                extra_wrappers=extra_wrappers,
                 **kwargs,
             )
             return
