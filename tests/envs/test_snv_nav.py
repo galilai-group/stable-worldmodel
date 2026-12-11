@@ -299,8 +299,23 @@ def test_sampled_variation_matches_the_old_env(env_id, names):
         if names == ['all'] or k in names or k.split('.')[0] in names
     ]
     assert leaves
+    groups = [k for k in names if k != 'all' and k not in leaves]
     new_keys = {k for k in new.infos if k.startswith('variation.')}
-    assert new_keys == {f'variation.{k}' for k in leaves}
+    old_keys = {k for k in old.infos if k.startswith('variation.')}
+    assert new_keys == old_keys | {f'variation.{k}' for k in leaves}
+    for group in groups:
+        for i in range(n):
+            new_group = new.infos[f'variation.{group}'][i][0]
+            old_group = spaces[i][group].value
+            assert new_group.keys() == old_group.keys(), group
+            for leaf, value in old_group.items():
+                np.testing.assert_allclose(
+                    np.asarray(new_group[leaf], np.float64),
+                    np.asarray(value, np.float64),
+                    rtol=0,
+                    atol=1e-5,
+                    err_msg=f'{group}.{leaf}',
+                )
     for leaf in leaves:
         expected = np.stack(
             [
