@@ -32,7 +32,6 @@ nav:
   - Guides:
       - guides/checkpoints.md
       - guides/online_learning.md
-      - guides/stable_envs.md
   - cli.md
   - Tutorial:
       - tutorial/collect_data.md
