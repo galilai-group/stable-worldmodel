@@ -101,13 +101,14 @@ def test_reset_leaf_columns_keep_the_start_after_steps(names):
     pool.close()
 
 
-def test_group_names_give_one_column_per_leaf():
+def test_group_names_give_the_group_and_one_column_per_leaf():
     pool = SnvPool('swm/TwoRoom-v1', num_envs=2)
     _, infos = pool.reset(seed=0, options={'variation': ['door']})
     door = [k for k in pool.variation_space.names() if k.startswith('door.')]
     assert door
     assert {k for k in infos if k.startswith('variation.')} == {
-        f'variation.{k}' for k in door
+        'variation.door',
+        *(f'variation.{k}' for k in door),
     }
     pool.close()
 
