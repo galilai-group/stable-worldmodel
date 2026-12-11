@@ -438,6 +438,44 @@ def test_worldmodel_policy_set_env():
     assert policy._action_buffer is not None
 
 
+def test_worldmodel_policy_gives_solver_bounds_in_normalized_action_space():
+    """The solver plans normalized actions (get_action inverse-transforms the
+    plan), so a solver that clips candidates must get the env bounds in that
+    space, not the raw ones."""
+    from stable_worldmodel.data.normalization import ZScoreScaler
+
+    scaler = ZScoreScaler(
+        mean=np.array([[0.3, -0.2]]), std=np.array([[0.2, 0.5]])
+    )
+    solver = MockSolver()
+    policy = WorldModelPolicy(
+        solver=solver,
+        config=PlanConfig(horizon=10, receding_horizon=2),
+        process={'action': scaler},
+    )
+
+    mock_env = MagicMock()
+    mock_env.num_envs = 3
+    mock_env.action_space = gym_spaces.Box(low=-1, high=1, shape=(3, 2))
+    policy.set_env(mock_env)
+
+    space = solver._action_space
+    assert space.shape == (3, 2)
+    np.testing.assert_allclose(
+        space.low[0], [(-1 - 0.3) / 0.2, (-1 + 0.2) / 0.5], rtol=1e-6
+    )
+    np.testing.assert_allclose(
+        space.high[0], [(1 - 0.3) / 0.2, (1 + 0.2) / 0.5], rtol=1e-6
+    )
+
+    # Without an action scaler the raw space is passed through.
+    plain = MockSolver()
+    WorldModelPolicy(
+        solver=plain, config=PlanConfig(horizon=10, receding_horizon=2)
+    ).set_env(mock_env)
+    assert plain._action_space is mock_env.action_space
+
+
 def test_worldmodel_policy_history_buffer_max_len():
     """Auto-derived max_len is the smallest capacity yielding history_len
     strided frames: (history_len - 1) * action_block + 1. The leaving-block
