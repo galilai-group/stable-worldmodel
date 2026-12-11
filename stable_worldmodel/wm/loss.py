@@ -54,6 +54,9 @@ class VCReg(torch.nn.Module):
     def _cov_loss(self, z):
         B, T, D = z.shape
         z = z.transpose(0, 1)  # (T, B, D)
+        # covariance over the B axis, so center over it: forward only centers
+        # over the batch, which is not this axis for the temporal term
+        z = z - z.mean(dim=1, keepdim=True)
         cov = einsum(z, z, 't b i, t b j -> t i j') / (B - 1)  # (T, D, D)
         diag = einsum(cov, 't i i -> t i').pow(2).sum(dim=-1)  # (T,)
         cov_loss = (cov.pow(2).sum(dim=[-1, -2]) - diag).div(D**2 - D)  # (T,)

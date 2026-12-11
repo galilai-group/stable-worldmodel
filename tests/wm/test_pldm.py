@@ -263,3 +263,27 @@ def test_rollout_rejects_multiframe_pixels_without_action_history():
     info = {'pixels': torch.randn(RB, RS, 3, 3, 8, 8)}
     with pytest.raises(AssertionError, match='action_history'):
         model.rollout(info, torch.randn(RB, RS, 4, RD))
+
+
+def test_vcreg_temporal_covariance_is_centered_over_time():
+    """cov_t_loss is a covariance across time: a sequence that is constant over
+    time has none, whatever its value. The batch covariance is unchanged."""
+    from stable_worldmodel.wm.loss import VCReg
+
+    torch.manual_seed(0)
+    vcreg = VCReg()
+
+    constant_in_time = torch.randn(8, 1, 6).expand(8, 5, 6).contiguous()
+    assert vcreg(constant_in_time)['cov_t_loss'].item() == pytest.approx(
+        0.0, abs=1e-10
+    )
+
+    z = torch.randn(8, 5, 6)
+    zc = z - z.mean(dim=0, keepdim=True)
+    cov = torch.einsum('bti,btj->tij', zc, zc) / (8 - 1)
+    off_diag = cov.pow(2).sum(dim=(-1, -2)) - torch.diagonal(
+        cov, dim1=-2, dim2=-1
+    ).pow(2).sum(dim=-1)
+    assert vcreg(z)['cov_loss'].item() == pytest.approx(
+        (off_diag / (6 * 6 - 6)).mean().item(), rel=1e-5
+    )
