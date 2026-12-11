@@ -12,7 +12,7 @@ external_links:
 
 Both versions ship in a **Pixels** variant (rendered RGB tiles) and a **Symbolic** variant (flat feature vector). Episodes terminate on player death.
 
-The four ids run on stable-envs (see [Environments on stable-envs](../guides/stable_envs.md)), which steps upstream Craftax for all the envs of a `World` as one batch. The constructor arguments `seed` and `backend` (`'cpu'` or `'gpu'`) apply. Without `backend`, the envs run on the CPU. The Symbolic ids also give `pixels`, which stable-envs draws with the pixel renderer of the game. The variation leaves are the upstream `EnvParams` fields, such as `spawn.zombie_base` and `cow.health`.
+The four ids run on [stable-envs](https://github.com/galilai-group/stable-envs), which steps upstream Craftax for all the envs of a `World` as one batch. The constructor arguments `seed` and `backend` (`'cpu'` or `'gpu'`) apply. Without `backend`, the envs run on the CPU. The Symbolic ids also give `pixels`, which stable-envs draws with the pixel renderer of the game. The variation leaves are the upstream `EnvParams` fields, such as `spawn.zombie_base` and `cow.health`.
 
 ```python
 import stable_worldmodel as swm
