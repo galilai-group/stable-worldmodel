@@ -498,7 +498,10 @@ class GoalDataset:
 
         self.goal_probabilities = goal_probabilities
         self.gamma = gamma
+        self.seed = seed
         self.rng = np.random.default_rng(seed)
+        self._worker_rng: np.random.Generator | None = None
+        self._worker_seed: int | None = None
 
         self.episode_lengths = dataset.lengths
         self.episode_offsets = dataset.offsets
@@ -559,8 +562,27 @@ class GoalDataset:
         getter = getattr(self.dataset, 'get_episode_data', None)
         return getter(episodes_idx) if getter is not None else {}
 
+    def _goal_rng(self) -> np.random.Generator:
+        """The goal-sampling RNG.
+
+        DataLoader workers each receive a copy of ``self.rng``, so they would
+        all draw the same goals. In a worker, use a generator seeded from the
+        worker's own seed (distinct per worker, and per epoch unless workers
+        persist) mixed with ``seed``.
+        """
+        info = torch.utils.data.get_worker_info()
+        if info is None:
+            return self.rng
+        if self._worker_seed != info.seed:
+            entropy = (
+                [info.seed] if self.seed is None else [info.seed, self.seed]
+            )
+            self._worker_rng = np.random.default_rng(entropy)
+            self._worker_seed = info.seed
+        return self._worker_rng
+
     def _sample_goal_kind(self) -> str:
-        r = self.rng.random()
+        r = self._goal_rng().random()
         p_random, p_geometric_future, p_uniform_future, _ = (
             self.goal_probabilities
         )
@@ -575,7 +597,7 @@ class GoalDataset:
     def _sample_random_step(self) -> tuple[int, int]:
         if self._total_steps == 0:
             return 0, 0
-        flat_idx = int(self.rng.integers(0, self._total_steps))
+        flat_idx = int(self._goal_rng().integers(0, self._total_steps))
         ep_idx = int(
             np.searchsorted(self._episode_cumlen, flat_idx, side='right')
         )
@@ -594,7 +616,7 @@ class GoalDataset:
         assert max_steps >= 1, f'No future frames available: {max_steps=}'
 
         p = max(1.0 - self.gamma, 1e-6)
-        k = int(self.rng.geometric(p))
+        k = int(self._goal_rng().geometric(p))
         k = min(k, max_steps)
         local_idx = current_end + k * frameskip
         return ep_idx, local_idx
@@ -609,7 +631,7 @@ class GoalDataset:
         ) // frameskip
         assert max_steps >= 1, f'No future frames available: {max_steps=}'
 
-        k = int(self.rng.integers(1, max_steps + 1))
+        k = int(self._goal_rng().integers(1, max_steps + 1))
         local_idx = current_end + k * frameskip
         return ep_idx, local_idx
 
