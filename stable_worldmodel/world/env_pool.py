@@ -141,6 +141,11 @@ class EnvPool:
 
         return None, rewards, terminateds, truncateds, self._stacked_infos
 
+    def get_episode_data(self, index: int) -> dict | None:
+        """``get_episode_data()`` of env ``index``, or None if it has none."""
+        fn = getattr(self.envs[index].unwrapped, 'get_episode_data', None)
+        return None if fn is None else fn()
+
     def close(self):
         """Close every env in the pool."""
         for env in self.envs:

@@ -1,8 +1,37 @@
+import importlib
+from collections.abc import Mapping
+
 from gymnasium.envs import registration
 
 
 WORLDS = set()
 DISCRETE_WORLDS = set()
+
+
+def lazy_exports(package: str, names: Mapping[str, str]):
+    """Module ``__getattr__`` that imports each name from its submodule on
+    first access.
+
+    Use it as ``__getattr__ = lazy_exports(__name__, {'PushT': 'env'})``
+    in a package ``__init__``, so that importing the package does not
+    import its submodules.
+
+    Args:
+        package: ``__name__`` of the package.
+        names: ``{name: submodule}``, with the submodule relative to the
+            package.
+    """
+    names = dict(names)
+
+    def __getattr__(name):
+        if name not in names:
+            raise AttributeError(
+                f'module {package!r} has no attribute {name!r}'
+            )
+        module = importlib.import_module(f'{package}.{names[name]}')
+        return getattr(module, name)
+
+    return __getattr__
 
 
 def register(id, entry_point, discrete=False, **kwargs):
@@ -23,7 +52,8 @@ def register(id, entry_point, discrete=False, **kwargs):
 
 register(
     id='swm/PushT-v1',
-    entry_point='stable_worldmodel.envs.pusht.env:PushT',
+    entry_point='stable_worldmodel.envs.snv:SnvEnv',
+    kwargs={'env_name': 'swm/PushT-v1'},
 )
 
 register(
@@ -33,7 +63,8 @@ register(
 
 register(
     id='swm/TwoRoom-v1',
-    entry_point='stable_worldmodel.envs.two_room.env:TwoRoomEnv',
+    entry_point='stable_worldmodel.envs.snv:SnvEnv',
+    kwargs={'env_name': 'swm/TwoRoom-v1'},
 )
 
 register(
@@ -56,65 +87,25 @@ register(
     entry_point='stable_worldmodel.envs.rocket_landing.pyflyt_rocketlanding:RocketLandingEnv',
 )
 
-register(
-    id='swm/HumanoidDMControl-v0',
-    entry_point='stable_worldmodel.envs.dmcontrol.humanoid:HumanoidDMControlWrapper',
-)
-
-register(
-    id='swm/CheetahDMControl-v0',
-    entry_point='stable_worldmodel.envs.dmcontrol.cheetah:CheetahDMControlWrapper',
-)
-
-register(
-    id='swm/HopperDMControl-v0',
-    entry_point='stable_worldmodel.envs.dmcontrol.hopper:HopperDMControlWrapper',
-)
-
-register(
-    id='swm/ReacherDMControl-v0',
-    entry_point='stable_worldmodel.envs.dmcontrol.reacher:ReacherDMControlWrapper',
-)
-
-register(
-    id='swm/WalkerDMControl-v0',
-    entry_point='stable_worldmodel.envs.dmcontrol.walker:WalkerDMControlWrapper',
-)
-
-register(
-    id='swm/AcrobotDMControl-v0',
-    entry_point='stable_worldmodel.envs.dmcontrol.acrobot:AcrobotDMControlWrapper',
-)
-
-register(
-    id='swm/PendulumDMControl-v0',
-    entry_point='stable_worldmodel.envs.dmcontrol.pendulum:PendulumDMControlWrapper',
-)
-
-register(
-    id='swm/CartpoleDMControl-v0',
-    entry_point='stable_worldmodel.envs.dmcontrol.cartpole:CartpoleDMControlWrapper',
-)
-
-register(
-    id='swm/BallInCupDMControl-v0',
-    entry_point='stable_worldmodel.envs.dmcontrol.ball_in_cup:BallInCupDMControlWrapper',
-)
-
-register(
-    id='swm/FingerDMControl-v0',
-    entry_point='stable_worldmodel.envs.dmcontrol.finger:FingerDMControlWrapper',
-)
-
-register(
-    id='swm/ManipulatorDMControl-v0',
-    entry_point='stable_worldmodel.envs.dmcontrol.manipulator:ManipulatorDMControlWrapper',
-)
-
-register(
-    id='swm/QuadrupedDMControl-v0',
-    entry_point='stable_worldmodel.envs.dmcontrol.quadruped:QuadrupedDMControlWrapper',
-)
+for _swm_id in [
+    'swm/HumanoidDMControl-v0',
+    'swm/CheetahDMControl-v0',
+    'swm/HopperDMControl-v0',
+    'swm/ReacherDMControl-v0',
+    'swm/WalkerDMControl-v0',
+    'swm/AcrobotDMControl-v0',
+    'swm/PendulumDMControl-v0',
+    'swm/CartpoleDMControl-v0',
+    'swm/BallInCupDMControl-v0',
+    'swm/FingerDMControl-v0',
+    'swm/ManipulatorDMControl-v0',
+    'swm/QuadrupedDMControl-v0',
+]:
+    register(
+        id=_swm_id,
+        entry_point='stable_worldmodel.envs.snv:SnvEnv',
+        kwargs={'env_name': _swm_id},
+    )
 
 register(
     id='swm/Piecewise-v0',
