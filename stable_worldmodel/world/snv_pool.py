@@ -457,8 +457,8 @@ class SnvPool:
 
     stable-envs draws ``pixels`` and ``goal`` at the size that the SWM env
     drew (``Record.render_size``, square or ``(H, W)``), and the pool
-    resizes the whole batch once on the env device, as ``MegaWrapper``
-    resized each frame with PIL. A reset draws frames only for the envs
+    resizes the whole batch in one call on the device of the frames, as
+    ``MegaWrapper`` resized each frame with PIL. A reset draws frames only for the envs
     that reset.
 
     Args:
