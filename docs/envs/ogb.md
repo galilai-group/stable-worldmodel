@@ -18,7 +18,7 @@ Three environment families are available:
 - **Scene**: Complex scene with cubes, buttons, a drawer, and a window
 - **Maze**: 2D maze navigation with point-mass, ant, or humanoid agents
 
-The three ids run on stable-envs (see [Environments on stable-envs](../guides/stable_envs.md)), which keeps the physics, tasks, rewards and info of OGBench. Install them with the `ogbench` extra (`pip install 'stable-worldmodel[ogbench]'`). This extra needs MuJoCo 3.17, so you cannot install it together with the `env` extra.
+The three ids run on [stable-envs](https://github.com/galilai-group/stable-envs), which keeps the physics, tasks, rewards and info of OGBench. Install them with the `ogbench` extra (`pip install 'stable-worldmodel[ogbench]'`). This extra needs MuJoCo 3.17, so you cannot install it together with the `env` extra.
 
 The Cube and Scene leaves `cube.start_position`, `cube.start_yaw`, `cube.goal_position` and `cube.goal_yaw` place the cube and its target in `mode='data_collection'`. A Cube reset in this mode draws them by default. In Scene, a reset places the cube only from the leaves that it names; the other values come from OGBench's draw. A task-mode reset ignores the four leaves, because the task sets the cube start and goal.
 
