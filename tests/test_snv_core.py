@@ -101,13 +101,14 @@ def test_reset_leaf_columns_keep_the_start_after_steps(names):
     pool.close()
 
 
-def test_group_names_give_one_column_per_leaf():
+def test_group_names_give_the_group_and_one_column_per_leaf():
     pool = SnvPool('swm/TwoRoom-v1', num_envs=2)
     _, infos = pool.reset(seed=0, options={'variation': ['door']})
     door = [k for k in pool.variation_space.names() if k.startswith('door.')]
     assert door
     assert {k for k in infos if k.startswith('variation.')} == {
-        f'variation.{k}' for k in door
+        'variation.door',
+        *(f'variation.{k}' for k in door),
     }
     pool.close()
 
@@ -530,14 +531,22 @@ def test_nearest_resize_matches_pil():
 
 
 @pytest.mark.parametrize('resample', ['lanczos', 'box', 'hamming'])
-def test_resample_without_a_batched_resize_raises(resample):
-    with pytest.raises(ValueError, match='no batched resize'):
-        SnvPool(
+def test_resample_without_a_batched_resize_uses_pil(resample):
+    with pytest.warns(UserWarning, match='PIL'):
+        pool = SnvPool(
             'swm/PushT-v1',
-            num_envs=1,
+            num_envs=2,
             image_shape=(32, 32),
             image_resample=resample,
         )
+    _, infos = pool.reset(seed=0)
+    frames = pool.env.render().numpy()
+    mode = getattr(Image, resample.upper())
+    want = np.stack(
+        [np.asarray(Image.fromarray(f).resize((32, 32), mode)) for f in frames]
+    )
+    np.testing.assert_array_equal(infos['pixels'][:, 0], want)
+    pool.close()
 
 
 def test_native_groups_and_update_state(dummy):
@@ -858,7 +867,7 @@ def test_update_state_without_a_write_and_copies():
     pool.close()
 
 
-def test_unused_callables_warn_once():
+def test_unmapped_callables_raise():
     world = swm.World('swm/TwoRoom-v1', num_envs=2, image_shape=(16, 16))
     world.set_policy(TwoRoomExpert(seed=0))
     callables = [
@@ -873,12 +882,8 @@ def test_unused_callables_warn_once():
         eval_budget=1,
         callables=callables,
     )
-    with pytest.warns(UserWarning, match='set_other'):
+    with pytest.raises(NotImplementedError, match='set_other'):
         world.evaluate(**kwargs)
-    with warnings.catch_warnings(record=True) as seen:
-        warnings.simplefilter('always')
-        world.evaluate(**kwargs)
-    assert not [w for w in seen if 'callables' in str(w.message)]
     world.close()
 
 
