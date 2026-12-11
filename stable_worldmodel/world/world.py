@@ -49,6 +49,8 @@ import torch
 from stable_worldmodel.policy import Policy
 
 from .env_pool import EnvPool
+from .snv_pool import SnvPool
+from ..envs.snv import NO_DATASET_MAPPING, RECORDS, Adapter
 from ..plot import save_panel_videos, save_video
 from ..wrapper import MegaWrapper
 
@@ -74,6 +76,13 @@ class World:
     environments, each wrapped by ``MegaWrapper`` (and any ``pre_wrappers`` /
     ``extra_wrappers`` you pass). Attach a policy with ``set_policy(...)`` and then call
     ``collect()`` or ``evaluate()`` to run rollouts.
+
+    The ids in :data:`stable_worldmodel.envs.snv.RECORDS` run on one batched
+    stable-envs environment instead: ``world.envs`` is a ``SnvPool`` that
+    gives the same info columns, and policies read the state of every env
+    with ``policy.state``. These ids do not take ``pre_wrappers``.
+    ``extra_wrappers`` wrap one view of each env that gives its info, frames,
+    reward and flags; they cannot change the action.
 
     Attributes populated during a run:
         infos: Stacked info dict from the last reset/step. Tensor/array
@@ -128,6 +137,29 @@ class World:
     ):
         if add_pixels and image_shape is None:
             raise ValueError('image_shape is required when add_pixels=True.')
+        self.policy: Policy | None = None
+        self.infos: dict = {}
+        self.rewards: np.ndarray | None = None
+        self.terminateds: np.ndarray | None = None
+        self.truncateds: np.ndarray | None = None
+        if env_name in RECORDS:
+            if pre_wrappers:
+                raise NotImplementedError(
+                    f'{env_name} runs on stable-envs, which does not take '
+                    'pre_wrappers'
+                )
+            self.envs = SnvPool(
+                env_name,
+                num_envs,
+                image_shape if add_pixels else None,
+                max_episode_steps,
+                image_resample=image_resample,
+                image_transform=image_transform,
+                goal_transform=goal_transform,
+                extra_wrappers=extra_wrappers,
+                **kwargs,
+            )
+            return
         wrappers = [
             *(pre_wrappers or []),
             partial(
@@ -150,11 +182,6 @@ class World:
             **kwargs,
         )
         self.envs = EnvPool([env_fn] * num_envs)
-        self.policy: Policy | None = None
-        self.infos: dict = {}
-        self.rewards: np.ndarray | None = None
-        self.terminateds: np.ndarray | None = None
-        self.truncateds: np.ndarray | None = None
 
     @property
     def num_envs(self) -> int:
@@ -233,7 +260,10 @@ class World:
                 ``{'method': name, 'args': {arg_name: {'value': ...,
                 'in_dataset': bool}}}``; if ``in_dataset`` is True, the
                 ``value`` names a key in the sliced dataset state and the
-                per-env value is deep-copied in.
+                per-env value is deep-copied in. The ids that run on
+                stable-envs pass them to the dataset mapping of the id and
+                do not call them; a warning names the methods that the
+                mapping does not do.
 
         Returns:
             A dict with ``'success_rate'`` (percent), ``'episode_successes'``
@@ -359,15 +389,9 @@ class World:
                     # `_run_iter` yields done envs before the auto-reset, so
                     # the env still holds the snapshot of the episode that
                     # just finished.
-                    ep_data_fn = getattr(
-                        self.envs.envs[env_idx].unwrapped,
-                        'get_episode_data',
-                        None,
-                    )
-                    if ep_data_fn is not None:
-                        ep_extra = ep_data_fn()
-                        if ep_extra:
-                            ep[EPISODE_DATA_KEY] = dict(ep_extra)
+                    ep_extra = self.envs.get_episode_data(env_idx)
+                    if ep_extra:
+                        ep[EPISODE_DATA_KEY] = dict(ep_extra)
                     pbar.update(1)
                     yield ep
 
@@ -535,6 +559,13 @@ class World:
     ) -> dict:
         n = len(episodes_idx)
         assert n == self.num_envs
+        if isinstance(self.envs, SnvPool):
+            # Fail before the dataset loads.
+            adapter = type(self.envs.adapter)
+            if adapter.dataset_options is Adapter.dataset_options:
+                raise NotImplementedError(
+                    f'{self.envs.spec.id}: {NO_DATASET_MAPPING}'
+                )
 
         init_rows, goal_rows, dataset_videos = _extract_init_goal(
             dataset,
@@ -558,10 +589,14 @@ class World:
         # consumes, so a single batched reset restores every env. Envs without
         # the method fall back to the legacy `callables` config: a plain reset
         # followed by per-env method calls on the unwrapped env.
-        has_method = hasattr(
+        if isinstance(self.envs, SnvPool):
+            opts_list = self.envs.dataset_options(
+                init_rows, goal_rows, callables
+            )
+            self.reset(seed=seeds, options=opts_list)
+        elif hasattr(
             self.envs.envs[0].unwrapped, 'reset_options_from_dataset'
-        )
-        if has_method:
+        ):
             opts_list = [
                 self.envs.envs[i].unwrapped.reset_options_from_dataset(
                     init_rows[i], goal_rows[i]

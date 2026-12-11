@@ -1,5 +1,5 @@
 # Byte-compiled / optimized / DLL files
-core.*
+core.[0-9]*
 *.pdf
 *.jpg
 *.mp4
