@@ -1,9 +1,7 @@
-import gymnasium as gym
-import gymnasium_robotics
+from stable_worldmodel.envs import lazy_exports
 
-from .fetch import FetchWrapper
+__getattr__ = lazy_exports(
+    __name__, {'DEFAULT_VARIATIONS': 'fetch', 'FetchWrapper': 'fetch'}
+)
 
-
-gym.register_envs(gymnasium_robotics)
-
-__all__ = ['FetchWrapper']
+__all__ = ['DEFAULT_VARIATIONS', 'FetchWrapper']
