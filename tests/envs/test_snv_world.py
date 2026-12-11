@@ -15,6 +15,7 @@ from stable_worldmodel.policy import (
     TwoRoomExpert,
 )
 from stable_worldmodel.world import SnvPool
+from stable_worldmodel.wrapper.visual import _PixelTransform
 
 from ._snv import (
     SNV_IDS,
@@ -278,14 +279,84 @@ def test_evaluate_seeds_each_episode():
     world.close()
 
 
+class _Invert(_PixelTransform):
+    def _apply(self, frame):
+        return 255 - frame
+
+
+class _CountResets(gym.Wrapper):
+    def __init__(self, env):
+        super().__init__(env)
+        self.resets = 0
+
+    def reset(self, **kwargs):
+        self.resets += 1
+        return self.env.reset(**kwargs)
+
+
+class _Hold(gym.ActionWrapper):
+    def action(self, action):
+        return action
+
+
 def test_unsupported_settings_raise():
-    with pytest.raises(NotImplementedError, match='wrappers'):
+    with pytest.raises(NotImplementedError, match='pre_wrappers'):
         swm.World(
             'swm/PushT-v1',
             num_envs=1,
             image_shape=(8, 8),
-            extra_wrappers=[lambda e: e],
+            pre_wrappers=[lambda e: e],
         )
+    with pytest.raises(NotImplementedError, match='ActionWrapper'):
+        swm.World(
+            'swm/PushT-v1',
+            num_envs=1,
+            image_shape=(8, 8),
+            extra_wrappers=[_Hold],
+        )
+
+
+def test_extra_wrappers_change_the_info_of_each_env():
+    plain = SnvPool('swm/PushT-v1', num_envs=2, image_shape=(16, 16))
+    wrapped = SnvPool(
+        'swm/PushT-v1',
+        num_envs=2,
+        image_shape=(16, 16),
+        extra_wrappers=[
+            _Invert,
+            lambda e: gym.wrappers.TransformReward(e, lambda r: 2 * r),
+            _CountResets,
+        ],
+    )
+    _, want = plain.reset(seed=0)
+    _, got = wrapped.reset(seed=0)
+    np.testing.assert_array_equal(got['pixels'], 255 - want['pixels'])
+    actions = np.zeros(plain.action_space.shape, np.float32)
+    _, reward, *_, want = plain.step(actions)
+    _, doubled, *_, got = wrapped.step(actions)
+    np.testing.assert_array_equal(got['pixels'], 255 - want['pixels'])
+    np.testing.assert_array_equal(doubled, 2 * reward)
+    np.testing.assert_array_equal(
+        got['reward'][:, 0], 2 * want['reward'][:, 0]
+    )
+    wrapped.reset(seed=1, mask=np.array([True, False]))
+    assert [env.resets for env in wrapped._wrapped] == [2, 1]
+    plain.close()
+    wrapped.close()
+
+
+def test_group_names_also_give_the_group_column():
+    world = swm.World('swm/TwoRoom-v1', num_envs=2, image_shape=(8, 8))
+    world.reset(seed=0, options={'variation': ['agent']})
+    old = OldTwoRoom().variation_space['agent'].value
+    for i in range(2):
+        group = world.infos['variation.agent'][i][0]
+        assert set(group) == set(old)
+        for leaf, value in group.items():
+            np.testing.assert_array_equal(
+                value, world.infos[f'variation.agent.{leaf}'][i, 0]
+            )
+    world.close()
 
 
 def test_variation_columns():
