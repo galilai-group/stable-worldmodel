@@ -132,15 +132,22 @@ class LagrangianSolver(torch.nn.Module):
         """Make solver callable, forwarding to solve()."""
         return self.solve(*args, **kwargs)
 
-    def init_action(self, actions: torch.Tensor | None = None) -> None:
-        """Initialize the action tensor for optimization."""
+    def init_action(
+        self, actions: torch.Tensor | None = None, n_envs: int | None = None
+    ) -> None:
+        """Initialize the action tensor for optimization.
+
+        ``n_envs`` (default: the configured number) sizes the batch when no
+        ``actions`` are given; otherwise it follows ``actions``.
+        """
         if actions is None:
-            actions = torch.zeros((self._n_envs, 0, self.action_dim))
+            n = self._n_envs if n_envs is None else n_envs
+            actions = torch.zeros((n, 0, self.action_dim))
 
         remaining = self.horizon - actions.shape[1]
         if remaining > 0:
             new_actions = torch.zeros(
-                self._n_envs,
+                actions.shape[0],
                 remaining,
                 self.action_dim,
                 device=actions.device,
@@ -160,16 +167,19 @@ class LagrangianSolver(torch.nn.Module):
             * self.var_scale
         )
 
-        if hasattr(self, 'init'):
+        # re-register when the shape differs (the batch may be a subset of envs)
+        if hasattr(self, 'init') and self.init.shape == actions.shape:
             self.init.copy_(actions)
         else:
+            if 'init' in self._parameters:
+                del self._parameters['init']
             self.register_parameter('init', torch.nn.Parameter(actions))
 
-    def _init_multipliers(self, num_constraints: int) -> None:
-        """Lazily initialize Lagrange multipliers to zeros."""
-        self._lambdas = torch.zeros(
-            self._n_envs, num_constraints, device=self.device
-        )
+    def _init_multipliers(
+        self, n_envs: int, num_constraints: int
+    ) -> torch.Tensor:
+        """Lagrange multipliers initialized to zeros."""
+        return torch.zeros(n_envs, num_constraints, device=self.device)
 
     def _augmented_lagrangian_loss(
         self,
@@ -213,25 +223,37 @@ class LagrangianSolver(torch.nn.Module):
             'lambdas': None,
         }
 
+        # Batch size is taken from info_dict so callers can solve for a subset
+        # of envs (e.g. WorldModelPolicy replanning only some of them)
+        batched = [
+            v
+            for v in info_dict.values()
+            if isinstance(v, (torch.Tensor, np.ndarray)) and v.ndim > 0
+        ]
+        total_envs = len(batched[0]) if batched else self.n_envs
+
         with torch.no_grad():
             init_action = prepare_init_action(
                 self.cost,
                 info_dict,
                 init_action,
                 self.horizon,
-                n_envs=self.n_envs,
+                n_envs=total_envs,
                 action_dim=self.action_dim,
                 device=self.device,
             )
-            self.init_action(init_action)
+            self.init_action(init_action, n_envs=total_envs)
 
-        if not self.persist_multipliers:
-            self._lambdas = None
+        # Multipliers are per env. A subset carries no env ids to line them up
+        # with, so only full-batch solves reuse and persist them.
+        full_batch = total_envs == self.n_envs
+        lambdas = (
+            self._lambdas if self.persist_multipliers and full_batch else None
+        )
 
         batch_size = (
-            self.batch_size if self.batch_size is not None else self.n_envs
+            self.batch_size if self.batch_size is not None else total_envs
         )
-        total_envs = self.n_envs
         batch_top_actions_list = []
 
         for start_idx in range(0, total_envs, batch_size):
@@ -303,9 +325,11 @@ class LagrangianSolver(torch.nn.Module):
                         ] == (current_bs, self.num_samples), (
                             f'Constraints should be of shape ({current_bs}, {self.num_samples}, C), got {constraints.shape}'
                         )
-                        if self._lambdas is None:
-                            self._init_multipliers(constraints.shape[-1])
-                        lambdas_batch = self._lambdas[start_idx:end_idx]
+                        if lambdas is None:
+                            lambdas = self._init_multipliers(
+                                total_envs, constraints.shape[-1]
+                            )
+                        lambdas_batch = lambdas[start_idx:end_idx]
                         loss = self._augmented_lagrangian_loss(
                             costs, constraints, lambdas_batch, rho
                         )
@@ -335,7 +359,7 @@ class LagrangianSolver(torch.nn.Module):
                         lambdas_batch = self._update_multipliers(
                             final_constraints, lambdas_batch, rho
                         )
-                        self._lambdas[start_idx:end_idx] = lambdas_batch
+                        lambdas[start_idx:end_idx] = lambdas_batch
                         rho = min(self.rho_max, rho * self.rho_scale)
 
                 with torch.no_grad():
@@ -385,9 +409,9 @@ class LagrangianSolver(torch.nn.Module):
             )
 
         outputs['actions'] = torch.cat(batch_top_actions_list, dim=0)
-        outputs['lambdas'] = (
-            self._lambdas.cpu() if self._lambdas is not None else None
-        )
+        if full_batch:
+            self._lambdas = lambdas
+        outputs['lambdas'] = lambdas.cpu() if lambdas is not None else None
 
         constraint_info = ''
         if outputs['constraint_violation']:

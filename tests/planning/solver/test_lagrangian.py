@@ -459,6 +459,34 @@ def test_persist_multipliers_warm_starts():
     assert solver._lambdas is not None
 
 
+def test_solve_for_a_subset_of_envs():
+    """WorldModelPolicy replans only some envs (auto-reset, or 'wait' mode
+    after an env succeeds): the batch is sized from info_dict, and a subset
+    leaves the persisted per-env multipliers alone."""
+    solver = make_solver(
+        cost=ConstrainedModel(),
+        n_steps=3,
+        n_outer_steps=2,
+        num_samples=4,
+        persist_multipliers=True,
+    )
+    configure(solver, action_dim=4, n_envs=3, horizon=4, action_block=1)
+
+    full = solver.solve({'state': torch.zeros(3, 2)})
+    assert full['actions'].shape == (3, 4, 4)
+    assert full['lambdas'].shape == (3, 2)
+    persisted = solver._lambdas.clone()
+
+    subset = solver.solve({'state': torch.zeros(2, 2)})
+    assert subset['actions'].shape == (2, 4, 4)
+    assert subset['lambdas'].shape == (2, 2)
+    # no env ids come with a subset to line multipliers up with
+    assert torch.equal(solver._lambdas, persisted)
+
+    again = solver.solve({'state': torch.zeros(3, 2)})
+    assert again['actions'].shape == (3, 4, 4)
+
+
 def test_no_persist_multipliers_resets():
     """With persist_multipliers=False, lambdas reset each solve()."""
     solver = make_solver(
