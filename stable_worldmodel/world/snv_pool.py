@@ -506,7 +506,8 @@ def _put(infos: dict, key: str, i: int, value) -> None:
 class _RowEnv(gym.Env):
     """One env of a :class:`SnvPool` as a Gymnasium env, under the
     ``extra_wrappers``. The pool resets and steps the env first; ``reset``
-    and ``step`` return its outputs."""
+    and ``step`` return its outputs. As in ``EnvPool``, the pool keeps the
+    info that the wrappers return and drops the observation."""
 
     metadata = {'render_modes': ['rgb_array']}
     render_mode = 'rgb_array'
@@ -544,10 +545,10 @@ class SnvPool:
 
     ``extra_wrappers`` wrap one Gymnasium view of each env. After each reset
     or step, the pool gives the info of each env to its wrappers and keeps
-    what they return. Wrappers that change the info, the frames, the reward
-    or the flags work, such as the wrappers of
-    :mod:`stable_worldmodel.wrapper.visual`. A wrapper cannot change the
-    action, because the batch steps before the wrappers run.
+    what they return: the info, the frames, the reward and the flags, as
+    ``EnvPool`` keeps them. The wrappers of
+    :mod:`stable_worldmodel.wrapper.visual` work this way. A wrapper cannot
+    change the action, because the batch steps before the wrappers run.
 
     Args:
         env_name: ``swm/*`` id with a record in
@@ -841,7 +842,7 @@ class SnvPool:
             )
             for i in idx:
                 env = self._wrapped[i]
-                env.unwrapped.out = (None, self._info_of(i))
+                env.unwrapped.out = (self._observation_of(i), self._info_of(i))
                 _, info = env.reset(
                     seed=int(values[i]) if given[i] else None,
                     options=per_env[i] if per_env else given_options,
@@ -914,6 +915,13 @@ class SnvPool:
             dict(self._infos),
         )
 
+    def _observation_of(self, i: int):
+        """The observation of env ``i``, as ``gym.make`` gives it."""
+        names = self.record.observation
+        if names == ('observation',):
+            return _row(self._infos['observation'], i).copy()
+        return {k: _row(self._infos[k], i).copy() for k in names}
+
     def _info_of(self, i: int) -> dict:
         """The info of env ``i``, as one Gymnasium env gives it."""
         return {k: _row(buf, i) for k, buf in self._infos.items()}
@@ -924,7 +932,7 @@ class SnvPool:
         for i in idx:
             env = self._wrapped[i]
             env.unwrapped.out = (
-                None,
+                self._observation_of(i),
                 float(reward[i]),
                 bool(terminated[i]),
                 bool(truncated[i]),
