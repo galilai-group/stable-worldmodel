@@ -119,17 +119,16 @@ class BasePolicy:
         """Read-only state of every env at this step.
 
         ``state.agent.position`` is a ``(num_envs, ...)`` tensor and
-        ``state[i]`` is env ``i``. Only envs that run on stable-envs have a
-        state (see :data:`stable_worldmodel.envs.snv.RECORDS`).
+        ``state[i]`` is env ``i``.
 
         Raises:
-            AttributeError: If the env has no state.
+            AttributeError: If the env does not support ``state``.
         """
         env = getattr(self, 'env', None)
         if not hasattr(env, 'state'):
             raise AttributeError(
-                f'{type(self).__name__}.state needs an env that runs on '
-                'stable-envs'
+                f'{type(self).__name__}.state: this env does not support '
+                'policy.state yet'
             )
         return env.state
 
