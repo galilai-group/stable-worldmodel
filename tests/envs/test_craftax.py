@@ -7,6 +7,8 @@ upstream ``EnvState`` and the PRNG key) before each step, so each step
 compares one transition from the same state.
 """
 
+import importlib
+
 import gymnasium as gym
 import numpy as np
 import pytest
@@ -19,7 +21,6 @@ from stable_worldmodel.world import SnvPool
 
 from ._snv import (
     FakeDataset,
-    assert_deprecated_module,
     assert_same_columns,
     assert_same_info,
     gym_lockstep,
@@ -283,16 +284,14 @@ def test_dataset_evaluation_raises():
 
 
 def test_old_import_path():
-    old = assert_deprecated_module('stable_worldmodel.envs.craftax.craftax')
+    old = importlib.import_module('stable_worldmodel.envs.craftax.craftax')
     ref, _ = legacy.CraftaxClassicSymbolicWrapper(seed=7).reset()
-    with pytest.warns(DeprecationWarning, match='CraftaxClassicSymbolic'):
-        env = old.CraftaxClassicSymbolicWrapper(seed=7)
+    env = old.CraftaxClassicSymbolicWrapper(seed=7)
     assert isinstance(env, SnvEnv)
     obs, _ = env.reset()
     np.testing.assert_array_equal(obs, ref)
     env.close()
-    with pytest.warns(DeprecationWarning, match='CraftaxWrapper'):
-        env = old.CraftaxWrapper('Craftax-Classic-Symbolic-v1', (1345,), 7)
+    env = old.CraftaxWrapper('Craftax-Classic-Symbolic-v1', (1345,), 7)
     assert isinstance(env, SnvEnv)
     obs, _ = env.reset()
     np.testing.assert_array_equal(obs, ref)

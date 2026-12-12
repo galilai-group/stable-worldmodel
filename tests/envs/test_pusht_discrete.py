@@ -7,6 +7,8 @@ The old env gets the bins as integers: ``PushTWeakPolicy`` gives float32
 bins, and the old quantizer then computes the offset in float32.
 """
 
+import importlib
+
 import gymnasium as gym
 import numpy as np
 import pytest
@@ -18,7 +20,6 @@ from stable_worldmodel.policy import PushTWeakPolicy
 from stable_worldmodel.world import SnvPool
 
 from ._snv import (
-    assert_deprecated_module,
     assert_same_columns,
     assert_same_info,
     gym_lockstep,
@@ -291,12 +292,11 @@ def test_dataset_evaluation_with_several_envs():
 
 
 def test_old_import_paths():
-    old = assert_deprecated_module('stable_worldmodel.envs.pusht.env_discrete')
+    old = importlib.import_module('stable_worldmodel.envs.pusht.env_discrete')
     from stable_worldmodel.envs.pusht import PushTDiscrete as Shim
 
     assert Shim is old.PushTDiscrete
-    with pytest.warns(DeprecationWarning, match='PushTDiscrete'):
-        env = Shim(None, None, None, False, 96)
+    env = Shim(None, None, None, False, 96)
     assert isinstance(env, SnvEnv)
     assert env.action_space == gym.spaces.MultiDiscrete([16, 16])
     env.reset(seed=0)

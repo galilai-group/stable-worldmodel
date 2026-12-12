@@ -1,18 +1,6 @@
-"""Deprecated: make the ``swm/Craftax*`` ids with ``gym.make``."""
+"""The ``swm/Craftax*`` envs, with the arguments of the SWM classes."""
 
-import warnings
-
-from stable_worldmodel.envs.snv import (
-    SnvEnv,
-    deprecated_env,
-    deprecated_module,
-)
-
-deprecated_module(
-    __name__,
-    "make the env with gym.make('swm/CraftaxPixels-v1') and the other "
-    'swm/Craftax ids',
-)
+from stable_worldmodel.envs.snv import SnvEnv, env_class
 
 _IDS = {
     'Craftax-Pixels-v1': 'swm/CraftaxPixels-v1',
@@ -23,8 +11,8 @@ _IDS = {
 
 
 class CraftaxWrapper(SnvEnv):
-    """Deprecated: the ``gym.make`` env of the upstream id ``env_name``;
-    ``obs_shape`` is not used."""
+    """The ``gym.make`` env of the upstream id ``env_name``; ``obs_shape``
+    is not used."""
 
     def __init__(
         self,
@@ -39,11 +27,6 @@ class CraftaxWrapper(SnvEnv):
                 f'CraftaxWrapper on stable-envs takes one of {sorted(_IDS)}, '
                 f'not {env_name!r}'
             )
-        warnings.warn(
-            f'CraftaxWrapper is deprecated; use gym.make({_IDS[env_name]!r})',
-            DeprecationWarning,
-            stacklevel=2,
-        )
         SnvEnv.__init__(
             self,
             _IDS[env_name],
@@ -53,16 +36,16 @@ class CraftaxWrapper(SnvEnv):
         )
 
 
-CraftaxPixelsWrapper = deprecated_env(
+CraftaxPixelsWrapper = env_class(
     'swm/CraftaxPixels-v1', 'CraftaxPixelsWrapper'
 )
-CraftaxSymbolicWrapper = deprecated_env(
+CraftaxSymbolicWrapper = env_class(
     'swm/CraftaxSymbolic-v1', 'CraftaxSymbolicWrapper'
 )
-CraftaxClassicPixelsWrapper = deprecated_env(
+CraftaxClassicPixelsWrapper = env_class(
     'swm/CraftaxClassicPixels-v1', 'CraftaxClassicPixelsWrapper'
 )
-CraftaxClassicSymbolicWrapper = deprecated_env(
+CraftaxClassicSymbolicWrapper = env_class(
     'swm/CraftaxClassicSymbolic-v1', 'CraftaxClassicSymbolicWrapper'
 )
 
