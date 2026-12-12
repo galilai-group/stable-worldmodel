@@ -6,8 +6,6 @@ import torch.nn as nn
 import numpy as np
 
 from stable_worldmodel.envs.ogbench.cube_env import CubeEnv
-from stable_worldmodel.envs.pusht.env import PushT
-from stable_worldmodel.envs.two_room.env import TwoRoomEnv
 
 logger = logging.getLogger(__name__)
 
@@ -71,6 +69,12 @@ class PreJEPAAdapter(nn.Module):
         return preds.flatten(start_dim=2)
 
 
+def _is(env, env_id: str) -> bool:
+    """Whether ``env`` is an env of the ``swm/*`` id ``env_id``."""
+    spec = getattr(env, 'spec', None)
+    return getattr(spec, 'id', None) == env_id
+
+
 def get_state_from_grid(env, grid_element, dim: int | list = 0):
     """Convert grid element to full state vector.
 
@@ -85,7 +89,7 @@ def get_state_from_grid(env, grid_element, dim: int | list = 0):
     # first retrieve the reference state depending on the env type
     if isinstance(dim, int):
         dim = [dim]
-    if isinstance(env, PushT):
+    if _is(env, 'swm/PushT-v1'):
         reference_state = np.concatenate(
             [
                 env.variation_space['agent']['start_position'].value.tolist(),
@@ -98,7 +102,7 @@ def get_state_from_grid(env, grid_element, dim: int | list = 0):
         reference_state[2:4] = reference_state[0:2] + 0.3 * (
             reference_state[2:4] - reference_state[0:2]
         )
-    elif isinstance(env, TwoRoomEnv):
+    elif _is(env, 'swm/TwoRoom-v1'):
         reference_state = env.variation_space['agent']['position'].value
     elif isinstance(env, CubeEnv):
         qpos0 = env._model.qpos0.copy()
@@ -113,13 +117,13 @@ def get_state_from_grid(env, grid_element, dim: int | list = 0):
     grid_state = reference_state.copy()
     for i, d in enumerate(dim):
         grid_state[d] = grid_element[i]
-    if isinstance(env, PushT):
+    if _is(env, 'swm/PushT-v1'):
         # relative position of agent and block remains the same
         # we set the position of the block accordingly
         grid_state[2:4] = grid_state[0:2] + (
             reference_state[2:4] - reference_state[0:2]
         )
-    elif isinstance(env, TwoRoomEnv):
+    elif _is(env, 'swm/TwoRoom-v1'):
         # TODO should check position is feasible
         pass
     elif isinstance(env, CubeEnv):
@@ -143,7 +147,7 @@ def get_rotation_states(env, n_steps: int = 100):
         angles: (N,) array of block angles in radians.
         state_list: List of N full state vectors.
     """
-    if not isinstance(env, PushT):
+    if not _is(env, 'swm/PushT-v1'):
         raise NotImplementedError(
             f'Rotation state sweep not implemented for env type: {type(env)}'
         )
@@ -183,7 +187,7 @@ def get_state_grid(env, grid_size: int = 10):
     """
     logger.info(f'Generating state grid for env type: {type(env)}')
 
-    if isinstance(env, PushT):
+    if _is(env, 'swm/PushT-v1'):
         dim = [0, 1]  # Agent X, Y
         # Extract low/high limits for the specified dims
         min_val = [
@@ -196,7 +200,7 @@ def get_state_grid(env, grid_size: int = 10):
         # decrease range a bit to avoid unreachable states
         min_val = [min_v + 0.15 * r for min_v, r in zip(min_val, range_val)]
         max_val = [max_v - 0.15 * r for max_v, r in zip(max_val, range_val)]
-    elif isinstance(env, TwoRoomEnv):
+    elif _is(env, 'swm/TwoRoom-v1'):
         dim = [0, 1]  # Agent X, Y
         # Extract low/high limits for the specified dims
         min_val = [
