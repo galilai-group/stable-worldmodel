@@ -24,7 +24,7 @@ from stable_worldmodel.envs.snv import (
     SnvEnv,
     SwmHeld,
     VariationMap,
-    deprecated_env,
+    env_class,
     frame_shape,
 )
 from stable_worldmodel.envs.snv.nav import TWO_ROOM
@@ -887,12 +887,11 @@ def test_unmapped_callables_raise():
     world.close()
 
 
-def test_deprecated_env_takes_the_old_positional_arguments():
-    Old = deprecated_env(
+def test_env_class_takes_the_swm_positional_arguments():
+    Old = env_class(
         'swm/PushT-v1', 'OldPushT', ('block_cog', 'damping', 'render_action')
     )
-    with pytest.warns(DeprecationWarning, match='OldPushT'):
-        env = Old(None, 0)
+    env = Old(None, 0)
     assert isinstance(env, SnvEnv)
     env.close()
     with pytest.raises(TypeError, match='positional'):
