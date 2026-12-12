@@ -8,7 +8,7 @@ import numpy as np
 from omegaconf import DictConfig, OmegaConf
 
 import stable_worldmodel as swm
-from stable_worldmodel.envs.ogbench import ExpertPolicy
+from stable_worldmodel.policy import OGBenchExpert
 
 logger = logging.getLogger(__name__)
 
@@ -32,7 +32,7 @@ def run(cfg: DictConfig):
     options = cfg.get('options')
     options = OmegaConf.to_object(options) if options is not None else None
     rng = np.random.default_rng(cfg.seed)
-    world.set_policy(ExpertPolicy())
+    world.set_policy(OGBenchExpert())
 
     world.collect(
         Path(cfg.cache_dir or swm.data.utils.get_cache_dir())
