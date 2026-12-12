@@ -10,7 +10,7 @@ import hydra
 import numpy as np
 
 import stable_worldmodel as swm
-from stable_worldmodel.envs.dmcontrol import ExpertPolicy
+from stable_worldmodel.policy import DMCExpert
 
 ENVS = {
     'swm/CartpoleDMControl-v0': ('cartpole',),
@@ -44,7 +44,7 @@ def run(cfg):
     name = ENVS[cfg.env_name][0]
 
     world.set_policy(
-        ExpertPolicy(
+        DMCExpert(
             ckpt_path=ckpt_path / f'{name}/expert_policy.zip',
             vec_normalize_path=ckpt_path / f'{name}/vec_normalize.pkl',
             noise_std=cfg.noise_std,

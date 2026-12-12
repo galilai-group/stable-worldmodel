@@ -1,7 +1,7 @@
 from gymnasium import spaces
 
 from ..quantizer import PolarQuantizer
-from .env import PushT
+from ._pymunk import PushT
 
 
 DEFAULT_VARIATIONS = (

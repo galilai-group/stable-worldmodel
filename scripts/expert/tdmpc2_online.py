@@ -168,26 +168,31 @@ def load_cfg(obs_dim: int, action_dim: int, discount: float) -> OmegaConf:
     return cfg
 
 
+# dm_control suite tasks run 1000 control steps, and the swm DM Control ids
+# repeat each action twice.
+_DMC_EPISODE_STEPS = 500
+
+
 def _get_max_episode_steps(env: gym.Env) -> int | None:
     """
-    Infer the episode time limit from the env registration or, for DMControl
-    envs, from the underlying dm_control time limit attribute.
+    Infer the episode time limit from the env registration or, for the DM
+    Control ids, from the dm_control time limit.
     """
-    if env.spec is not None and env.spec.max_episode_steps is not None:
-        return env.spec.max_episode_steps
-    try:
-        dmc_env = env.unwrapped.dmc_env
-        return int(dmc_env._step_limit / env.unwrapped.action_repeat)
-    except AttributeError:
+    if env.spec is None:
         return None
+    if env.spec.max_episode_steps is not None:
+        return env.spec.max_episode_steps
+    if env.spec.id.endswith('DMControl-v0'):
+        return _DMC_EPISODE_STEPS
+    return None
 
 
 def make_env(gym_id: str, task: str | None = None) -> gym.Env:
     """
     Create a gymnasium environment with guaranteed episode termination.
 
-    DMControlWrapper.step always returns truncated=False, so episode end
-    must come from a TimeLimit wrapper. This function applies one if the
+    The DM Control ids never truncate, so episode end must come from a
+    TimeLimit wrapper. This function applies one if the
     env registration does not include max_episode_steps.
     """
     domain = gym_id.split('/')[-1].replace('DMControl-v0', '').lower()
