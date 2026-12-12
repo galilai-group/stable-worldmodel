@@ -325,8 +325,8 @@ def test_extra_wrappers_change_the_info_of_each_env():
         extra_wrappers=[
             _Invert,
             lambda e: gym.wrappers.TransformReward(e, lambda r: 2 * r),
-            _CountResets,
             lambda e: gym.wrappers.FrameStackObservation(e, 2),
+            _CountResets,
         ],
     )
     _, want = plain.reset(seed=0)
