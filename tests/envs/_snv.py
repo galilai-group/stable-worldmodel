@@ -1,11 +1,7 @@
 """Helpers for the tests of the ids that run on stable-envs."""
 
-import importlib
-import warnings
-
 import gymnasium as gym
 import numpy as np
-import pytest
 import stable_envs as snv
 import torch
 
@@ -217,16 +213,6 @@ def assert_same_variation_space(new, old, value='init_value', **tolerance):
             assert_same(a.high, b.high, tolerance, name)
         want = np.asarray(getattr(b, value), getattr(b, 'dtype', None))
         assert_same(getattr(a, value), want, tolerance, name)
-
-
-def assert_deprecated_module(name: str):
-    """Assert that importing the module ``name`` warns; return the module."""
-    with warnings.catch_warnings():
-        warnings.simplefilter('ignore', DeprecationWarning)
-        module = importlib.import_module(name)
-    with pytest.warns(DeprecationWarning, match='deprecated'):
-        importlib.reload(module)
-    return module
 
 
 class FakeDataset:

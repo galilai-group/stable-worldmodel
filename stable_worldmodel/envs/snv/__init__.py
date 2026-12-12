@@ -28,8 +28,7 @@ from stable_worldmodel.envs.snv.core import (
 )
 from stable_worldmodel.envs.snv.env import (
     SnvEnv,
-    deprecated_env,
-    deprecated_module,
+    env_class,
 )
 
 RECORDS: dict[str, Record] = {
@@ -51,8 +50,7 @@ __all__ = [
     'SnvEnv',
     'SwmHeld',
     'VariationMap',
-    'deprecated_env',
-    'deprecated_module',
+    'env_class',
     'first_column',
     'flat_cat',
     'frame_shape',
