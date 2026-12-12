@@ -1,12 +1,8 @@
-"""Deprecated: make ``swm/SimplePointMaze-v0`` with ``gym.make``."""
+"""The ``swm/SimplePointMaze-v0`` env, with the arguments of the SWM class."""
 
-from stable_worldmodel.envs.snv import deprecated_env, deprecated_module
+from stable_worldmodel.envs.snv import env_class
 
-deprecated_module(
-    __name__, "make the env with gym.make('swm/SimplePointMaze-v0')"
-)
-
-SimplePointMazeEnv = deprecated_env(
+SimplePointMazeEnv = env_class(
     'swm/SimplePointMaze-v0',
     'SimplePointMazeEnv',
     (

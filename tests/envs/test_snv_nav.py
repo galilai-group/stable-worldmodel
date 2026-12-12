@@ -7,6 +7,7 @@ from the same state.
 """
 
 import functools
+import importlib
 import warnings
 
 import gymnasium as gym
@@ -21,7 +22,6 @@ from stable_worldmodel.world import SnvPool
 
 from ._snv import (
     FakeDataset,
-    assert_deprecated_module,
     assert_same_columns,
     assert_same_info,
     gym_lockstep,
@@ -680,10 +680,9 @@ def test_dataset_evaluation_with_several_envs(env_id):
         ),
     ],
 )
-def test_old_env_modules_are_deprecated_shims(module, name, env_id):
-    shim = assert_deprecated_module(module)
-    with pytest.warns(DeprecationWarning, match=name):
-        env = getattr(shim, name)(render_mode='rgb_array')
+def test_old_env_classes_make_the_stable_envs_env(module, name, env_id):
+    shim = importlib.import_module(module)
+    env = getattr(shim, name)(render_mode='rgb_array')
     new = gym.make(env_id)
     obs, _ = env.reset(seed=1)
     want, _ = new.reset(seed=1)
@@ -718,4 +717,4 @@ def test_old_env_classes_take_the_old_positional_arguments():
 
 def test_old_expert_import_path():
     module = 'stable_worldmodel.envs.piecewise.expert_policy'
-    assert assert_deprecated_module(module).ExpertPolicy is PiecewiseExpert
+    assert importlib.import_module(module).ExpertPolicy is PiecewiseExpert
