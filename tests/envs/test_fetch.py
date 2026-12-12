@@ -9,6 +9,7 @@ render of each step changed the next PickAndPlace step of
 Gymnasium-Robotics).
 """
 
+import importlib
 import warnings
 
 import gymnasium as gym
@@ -30,7 +31,6 @@ from PIL import Image  # noqa: E402
 from ._snv import (  # noqa: E402
     FakeDataset,
     actions,
-    assert_deprecated_module,
     assert_same_columns,
     assert_same_info,
     assert_same_rollout,
@@ -761,16 +761,14 @@ def test_old_import_paths():
     import stable_worldmodel.envs.gymnasium_robotics as package
     from stable_worldmodel.envs.snv import SnvEnv
 
-    assert_deprecated_module('stable_worldmodel.envs.gymnasium_robotics.fetch')
+    importlib.import_module('stable_worldmodel.envs.gymnasium_robotics.fetch')
     assert package.DEFAULT_VARIATIONS == DEFAULT_VARIATIONS
-    with pytest.warns(DeprecationWarning, match='FetchWrapper'):
-        env = package.FetchWrapper('FetchPushDense-v4', flatten=False)
+    env = package.FetchWrapper('FetchPushDense-v4', flatten=False)
     assert isinstance(env, SnvEnv)
     assert env._pool.cls == 'FetchPushDense'
     assert isinstance(env.observation_space, gym.spaces.Dict)
     env.close()
-    with pytest.warns(DeprecationWarning, match='FetchWrapper'):
-        env = package.FetchWrapper('FetchPush-v4', {'block.mass': [3.0]}, 64)
+    env = package.FetchWrapper('FetchPush-v4', {'block.mass': [3.0]}, 64)
     env.reset(seed=0)
     np.testing.assert_allclose(
         env._pool.variation_values()['block.mass'], [[3.0]]

@@ -11,6 +11,8 @@ reset, which also draws the thrust noise, so its rollouts are not the ones
 of PyFlyt.
 """
 
+import importlib
+
 import gymnasium as gym
 import numpy as np
 import pytest
@@ -28,7 +30,6 @@ from PIL import Image  # noqa: E402
 from ._snv import (  # noqa: E402
     FakeDataset,
     actions,
-    assert_deprecated_module,
     assert_same,
     assert_same_columns,
     assert_same_info,
@@ -308,7 +309,7 @@ def test_old_import_paths():
     from stable_worldmodel.policy import RocketLandingExpert
 
     for name in ('expert_policy', 'pyflyt_rocketlanding'):
-        assert_deprecated_module(
+        importlib.import_module(
             f'stable_worldmodel.envs.rocket_landing.{name}'
         )
     assert package.ExpertPolicy is RocketLandingExpert

@@ -1,6 +1,5 @@
-"""Deprecated: import RocketLandingExpert from stable_worldmodel.policy."""
+"""Old import path of ``stable_worldmodel.policy.RocketLandingExpert``."""
 
-from stable_worldmodel.envs.snv import deprecated_module
 from stable_worldmodel.policy.experts.rocket_landing import (
     AttitudeController,
     ControllerParams,
@@ -13,10 +12,6 @@ from stable_worldmodel.policy.experts.rocket_landing import (
 )
 from stable_worldmodel.policy.experts.rocket_landing import (
     RocketLandingExpert as ExpertPolicy,
-)
-
-deprecated_module(
-    __name__, 'import RocketLandingExpert from stable_worldmodel.policy'
 )
 
 __all__ = [

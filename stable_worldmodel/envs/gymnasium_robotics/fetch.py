@@ -1,14 +1,9 @@
-"""Deprecated: make the ``swm/Fetch*`` ids with ``gym.make``."""
+"""The ``swm/Fetch*`` envs, with the arguments of the SWM classes."""
 
-from stable_worldmodel.envs.snv import deprecated_env, deprecated_module
+from stable_worldmodel.envs.snv import env_class
 from stable_worldmodel.envs.snv.fetch import DEFAULT_VARIATIONS
 
-deprecated_module(
-    __name__,
-    "make the env with gym.make('swm/FetchPush-v3') or another swm/Fetch* id",
-)
-
-FetchWrapper = deprecated_env(
+FetchWrapper = env_class(
     'swm/FetchPush-v3',
     'FetchWrapper',
     ('env_id', 'init_value', 'resolution', 'render_mode', 'flatten'),
