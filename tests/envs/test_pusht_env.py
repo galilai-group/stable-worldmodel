@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from stable_worldmodel.envs.pusht.env import PushT
+from .legacy.pusht import PushT
 
 
 @pytest.mark.parametrize('scale', [20, 60])
