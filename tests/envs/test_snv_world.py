@@ -423,10 +423,10 @@ def test_two_room_samples_variation(names):
     world.close()
 
 
-def test_policy_state_needs_a_stable_envs_pool():
+def test_policy_state_raises_for_an_env_without_state():
     policy = RandomPolicy()
     policy.set_env(object())
-    with pytest.raises(AttributeError, match='stable-envs'):
+    with pytest.raises(AttributeError, match='does not support policy.state'):
         policy.state
 
 

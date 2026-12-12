@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import sys
-import warnings
 from collections.abc import Sequence
 
 import gymnasium as gym
@@ -128,28 +127,19 @@ class SnvEnv(gym.Env):
         return self._pool.adapter.gym_info(info, phase, self._pool.source_info)
 
 
-def deprecated_module(module: str, use: str) -> None:
-    """Warn that the module ``module`` is deprecated; ``use`` says what to
-    use instead. Call it at the top level of the module."""
-    warnings.warn(
-        f'{module} is deprecated; {use}', DeprecationWarning, stacklevel=3
-    )
-
-
-def deprecated_env(
+def env_class(
     swm_id: str, name: str, params: Sequence[str] = ()
 ) -> type[SnvEnv]:
-    """A deprecated env class that makes the stable-envs env of ``swm_id``.
+    """An env class ``name`` that makes the stable-envs env of ``swm_id``.
 
-    The class takes the arguments of the old class ``name``: ``params``
+    The class takes the arguments of the SWM class ``name``: ``params``
     are the names of its positional arguments, in order, and keyword
     arguments pass as they are. ``render_mode`` None is ``'rgb_array'``.
-    Each instance warns with a ``DeprecationWarning``.
 
     Args:
         swm_id: ``swm/*`` id with a record.
-        name: Name of the old class.
-        params: Names of the old positional arguments, in order.
+        name: Name of the SWM class.
+        params: Names of the positional arguments, in order.
     """
     params = tuple(params)
 
@@ -163,12 +153,6 @@ def deprecated_env(
             if key in kwargs:
                 raise TypeError(f'{name}() got two values for {key!r}')
             kwargs[key] = value
-        warnings.warn(
-            f'{name} is deprecated; use gym.make({swm_id!r}) or '
-            f'swm.World({swm_id!r}, ...)',
-            DeprecationWarning,
-            stacklevel=2,
-        )
         render_mode = kwargs.pop('render_mode', None) or 'rgb_array'
         SnvEnv.__init__(self, swm_id, render_mode=render_mode, **kwargs)
 
@@ -179,10 +163,10 @@ def deprecated_env(
         {
             '__init__': __init__,
             '__module__': module,
-            '__doc__': f'Deprecated: the ``gym.make({swm_id!r})`` env, '
-            f'with the arguments of the old ``{name}``.',
+            '__doc__': f'The ``gym.make({swm_id!r})`` env, with the '
+            f'arguments of the SWM ``{name}``.',
         },
     )
 
 
-__all__ = ['SnvEnv', 'deprecated_env', 'deprecated_module']
+__all__ = ['SnvEnv', 'env_class']

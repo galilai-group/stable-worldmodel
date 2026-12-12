@@ -5,6 +5,7 @@ state into the old env before each step, and steps both with the same
 action, so each step compares one transition from the same state.
 """
 
+import importlib
 import warnings
 
 import gymnasium as gym
@@ -19,7 +20,7 @@ from stable_worldmodel.envs.snv import RECORDS, Record, SnvEnv
 from stable_worldmodel.policy import PushTWeakPolicy, TwoRoomExpert
 from stable_worldmodel.world import SnvPool
 
-from ._snv import FakeDataset, assert_deprecated_module, lockstep, mse
+from ._snv import FakeDataset, lockstep, mse
 from .legacy.pusht import PushT as OldPushT
 from .legacy.two_room import TwoRoomEnv as OldTwoRoom
 
@@ -361,10 +362,10 @@ def test_dataset_evaluation_with_several_envs(env_id):
 
 
 def test_old_import_paths():
-    old_pusht = assert_deprecated_module(
+    old_pusht = importlib.import_module(
         'stable_worldmodel.envs.pusht.expert_policy'
     )
-    old_two_room = assert_deprecated_module(
+    old_two_room = importlib.import_module(
         'stable_worldmodel.envs.two_room.expert_policy'
     )
     assert old_pusht.WeakPolicy is PushTWeakPolicy
@@ -399,30 +400,27 @@ def test_reset_columns_equal_the_stable_envs_outputs(env_id, keys):
 
 
 def test_old_classes_make_the_stable_envs_env():
-    pusht_env = assert_deprecated_module('stable_worldmodel.envs.pusht.env')
-    two_room_env = assert_deprecated_module(
+    pusht_env = importlib.import_module('stable_worldmodel.envs.pusht.env')
+    two_room_env = importlib.import_module(
         'stable_worldmodel.envs.two_room.env'
     )
-    legacy_env = assert_deprecated_module(
+    legacy_env = importlib.import_module(
         'stable_worldmodel.envs.two_room.legacy_env'
     )
-    with pytest.warns(DeprecationWarning, match='PushT'):
+    with warnings.catch_warnings():
+        warnings.simplefilter('error', DeprecationWarning)
         env = pusht_env.PushT(None, 0, False, 96)
     assert isinstance(env, SnvEnv)
     env.reset(seed=0)
     assert env.render().shape == (96, 96, 3)
     env.close()
-    with pytest.warns(DeprecationWarning, match='TwoRoomEnv'):
-        env = two_room_env.TwoRoomEnv('rgb_array', True)
+    env = two_room_env.TwoRoomEnv('rgb_array', True)
     env.reset(seed=0)
     assert int(env.variation_space['rendering']['render_target'].value) == 1
     env.close()
-    with pytest.warns(DeprecationWarning, match='TwoRoomEnv'):
-        env = legacy_env.TwoRoomEnv(64)
+    env = legacy_env.TwoRoomEnv(64)
     env.reset(seed=0)
     assert env.render().shape == (64, 64, 3)
     env.close()
-    with warnings.catch_warnings():
-        warnings.simplefilter('ignore', DeprecationWarning)
-        assert pusht.PushT is pusht_env.PushT
-        assert two_room.TwoRoomEnv is two_room_env.TwoRoomEnv
+    assert pusht.PushT is pusht_env.PushT
+    assert two_room.TwoRoomEnv is two_room_env.TwoRoomEnv
