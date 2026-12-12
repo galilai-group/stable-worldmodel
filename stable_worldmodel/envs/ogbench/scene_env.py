@@ -1,10 +1,8 @@
-"""Deprecated: make ``swm/OGBScene-v0`` with ``gym.make`` or ``World``."""
+"""The ``swm/OGBScene-v0`` env, with the arguments of the SWM class."""
 
-from stable_worldmodel.envs.snv import deprecated_env, deprecated_module
+from stable_worldmodel.envs.snv import env_class
 
-deprecated_module(__name__, 'make swm/OGBScene-v0 with gym.make or World')
-
-SceneEnv = deprecated_env(
+SceneEnv = env_class(
     'swm/OGBScene-v0',
     'SceneEnv',
     ('env_type', 'ob_type', 'permute_blocks', 'multiview'),

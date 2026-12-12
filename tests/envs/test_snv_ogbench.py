@@ -7,6 +7,7 @@ step both with the same action, so each step compares one transition from
 the same state.
 """
 
+import importlib
 import warnings
 from importlib.metadata import version
 from unittest import mock
@@ -38,7 +39,6 @@ from stable_worldmodel.world import SnvPool  # noqa: E402
 
 from ._snv import (  # noqa: E402
     FakeDataset,
-    assert_deprecated_module,
     assert_same_columns,
     assert_same_variation_space,
     gym_lockstep,
@@ -1124,7 +1124,7 @@ def test_dataset_options_refuse_reward_task_id():
 
 def test_old_import_paths():
     for name in ('cube_env', 'scene_env', 'maze_env', 'expert_policy'):
-        assert_deprecated_module(f'stable_worldmodel.envs.ogbench.{name}')
+        importlib.import_module(f'stable_worldmodel.envs.ogbench.{name}')
     with warnings.catch_warnings():
         warnings.simplefilter('ignore', DeprecationWarning)
         from stable_worldmodel.envs.ogbench import CubeEnv as Cube

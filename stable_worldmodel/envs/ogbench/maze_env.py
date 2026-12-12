@@ -1,10 +1,8 @@
-"""Deprecated: make ``swm/OGBMaze-v0`` with ``gym.make`` or ``World``."""
+"""The ``swm/OGBMaze-v0`` env, with the arguments of the SWM class."""
 
-from stable_worldmodel.envs.snv import deprecated_env, deprecated_module
+from stable_worldmodel.envs.snv import env_class
 
-deprecated_module(__name__, 'make swm/OGBMaze-v0 with gym.make or World')
-
-MazeEnv = deprecated_env(
+MazeEnv = env_class(
     'swm/OGBMaze-v0',
     'MazeEnv',
     (

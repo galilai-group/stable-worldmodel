@@ -1,10 +1,8 @@
-"""Deprecated: make ``swm/OGBCube-v0`` with ``gym.make`` or ``World``."""
+"""The ``swm/OGBCube-v0`` env, with the arguments of the SWM class."""
 
-from stable_worldmodel.envs.snv import deprecated_env, deprecated_module
+from stable_worldmodel.envs.snv import env_class
 
-deprecated_module(__name__, 'make swm/OGBCube-v0 with gym.make or World')
-
-CubeEnv = deprecated_env(
+CubeEnv = env_class(
     'swm/OGBCube-v0',
     'CubeEnv',
     ('env_type', 'ob_type', 'permute_blocks', 'multiview', 'height', 'width'),
