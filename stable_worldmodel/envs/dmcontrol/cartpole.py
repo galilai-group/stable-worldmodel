@@ -1,11 +1,9 @@
-"""Deprecated: make ``swm/CartpoleDMControl-v0`` with ``gym.make``."""
+"""The ``swm/CartpoleDMControl-v0`` env, with the arguments of the SWM class."""
 
-from stable_worldmodel.envs.dmcontrol import _PARAMS, _USE
-from stable_worldmodel.envs.snv import deprecated_env, deprecated_module
+from stable_worldmodel.envs.dmcontrol import _PARAMS
+from stable_worldmodel.envs.snv import env_class
 
-deprecated_module(__name__, _USE)
-
-CartpoleDMControlWrapper = deprecated_env(
+CartpoleDMControlWrapper = env_class(
     'swm/CartpoleDMControl-v0', 'CartpoleDMControlWrapper', _PARAMS
 )
 

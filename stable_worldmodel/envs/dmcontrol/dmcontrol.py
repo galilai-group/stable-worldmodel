@@ -1,12 +1,8 @@
-"""Deprecated: the DM Control ids run on ``SnvEnv``."""
+"""``DMControlWrapper``: the env class of the DM Control ids."""
 
 import numpy as np
 
-from stable_worldmodel.envs.dmcontrol import _USE
 from stable_worldmodel.envs.snv import SnvEnv as DMControlWrapper
-from stable_worldmodel.envs.snv import deprecated_module
-
-deprecated_module(__name__, _USE)
 
 
 def get_obs_shape(env):

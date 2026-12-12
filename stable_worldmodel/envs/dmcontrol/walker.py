@@ -1,11 +1,9 @@
-"""Deprecated: make ``swm/WalkerDMControl-v0`` with ``gym.make``."""
+"""The ``swm/WalkerDMControl-v0`` env, with the arguments of the SWM class."""
 
-from stable_worldmodel.envs.dmcontrol import _TASK_PARAMS, _USE
-from stable_worldmodel.envs.snv import deprecated_env, deprecated_module
+from stable_worldmodel.envs.dmcontrol import _TASK_PARAMS
+from stable_worldmodel.envs.snv import env_class
 
-deprecated_module(__name__, _USE)
-
-WalkerDMControlWrapper = deprecated_env(
+WalkerDMControlWrapper = env_class(
     'swm/WalkerDMControl-v0', 'WalkerDMControlWrapper', _TASK_PARAMS
 )
 

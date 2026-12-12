@@ -1,7 +1,6 @@
 import pickle
 
 import numpy as np
-from typing_extensions import deprecated
 
 from stable_worldmodel.policy import BasePolicy
 
@@ -105,6 +104,5 @@ class DMCExpert(BasePolicy):
         return np.clip(actions, -1.0, 1.0).astype(np.float32)
 
 
-@deprecated('DMCExpertPolicy is deprecated; use DMCExpert')
-class DMCExpertPolicy(DMCExpert):
-    """Deprecated name of :class:`DMCExpert`."""
+DMCExpertPolicy = DMCExpert
+"""Old name of :class:`DMCExpert`."""

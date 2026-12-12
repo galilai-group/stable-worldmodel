@@ -6,6 +6,7 @@ and frames.
 """
 
 import functools
+import importlib
 import pickle
 import types
 import warnings
@@ -25,7 +26,6 @@ from stable_worldmodel.world import SnvPool
 from ._snv import (
     FakeDataset,
     actions,
-    assert_deprecated_module,
     assert_same,
     assert_same_columns,
     assert_same_rollout,
@@ -582,28 +582,25 @@ def test_old_import_paths():
     from stable_worldmodel.policy import DMCExpert, DMCExpertPolicy
 
     package = 'stable_worldmodel.envs.dmcontrol'
-    old_cheetah = assert_deprecated_module(f'{package}.cheetah')
-    old_acrobot = assert_deprecated_module(f'{package}.acrobot')
-    dmcontrol = assert_deprecated_module(f'{package}.dmcontrol')
-    expert_policy = assert_deprecated_module(f'{package}.expert_policy')
+    old_cheetah = importlib.import_module(f'{package}.cheetah')
+    old_acrobot = importlib.import_module(f'{package}.acrobot')
+    dmcontrol = importlib.import_module(f'{package}.dmcontrol')
+    expert_policy = importlib.import_module(f'{package}.expert_policy')
     with warnings.catch_warnings():
         warnings.simplefilter('ignore', DeprecationWarning)
         from stable_worldmodel.envs.dmcontrol import ExpertPolicy
     assert ExpertPolicy is DMCExpert
     assert expert_policy.ExpertPolicy is DMCExpert
-    assert issubclass(DMCExpertPolicy, DMCExpert)
+    assert DMCExpertPolicy is DMCExpert
     assert dmcontrol.DMControlWrapper is SnvEnv
-    with pytest.warns(DeprecationWarning, match='deprecated'):
-        env = old_cheetah.CheetahDMControlWrapper(task='flip')
+    env = old_cheetah.CheetahDMControlWrapper(task='flip')
     assert isinstance(env, SnvEnv)
     assert env._pool.cls == 'DMCCheetahFlip'
     env.close()
-    with pytest.warns(DeprecationWarning, match='deprecated'):
-        env = old_cheetah.CheetahDMControlWrapper('run-backward', 3)
+    env = old_cheetah.CheetahDMControlWrapper('run-backward', 3)
     assert env._pool.cls == 'DMCCheetahRunBackward'
     env.close()
-    with pytest.warns(DeprecationWarning, match='deprecated'):
-        env = old_acrobot.AcrobotDMControlWrapper(None, None, 'rgb_array')
+    env = old_acrobot.AcrobotDMControlWrapper(None, None, 'rgb_array')
     assert env.render_mode == 'rgb_array'
     env.close()
 

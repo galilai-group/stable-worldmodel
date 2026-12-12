@@ -646,7 +646,7 @@ world.evaluate(episodes=4, seed=0, video='./')
 
 ### API Reference
 
-`stable_worldmodel.envs.dmcontrol.ExpertPolicy` is the same class. The old name `DMCExpertPolicy` is deprecated.
+`stable_worldmodel.envs.dmcontrol.ExpertPolicy` is the same class. `DMCExpertPolicy` is an old name of the same class.
 
 ::: stable_worldmodel.policy.DMCExpert
     options:
