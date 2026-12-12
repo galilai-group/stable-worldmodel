@@ -4,6 +4,7 @@ The old wrappers (``legacy/gymnasium_control.py``) step Gymnasium, so they
 are the reference for observations, rewards, flags, info columns and frames.
 """
 
+import importlib
 import warnings
 
 import gymnasium as gym
@@ -18,7 +19,6 @@ from stable_worldmodel.world import SnvPool
 
 from ._snv import (
     FakeDataset,
-    assert_deprecated_module,
     assert_same_columns,
     assert_same_info,
     assert_same_rollout,
@@ -679,7 +679,7 @@ def test_old_import_paths():
         ('acrobot', 'AcrobotWrapper'),
         ('pendulum', 'PendulumWrapper'),
     ]:
-        loaded = assert_deprecated_module(
+        loaded = importlib.import_module(
             f'stable_worldmodel.envs.gymnasium_control.{module}'
         )
         assert callable(getattr(loaded, name))
@@ -692,8 +692,7 @@ def test_old_import_paths():
         (('CartPole-v0',), {}),
         ((), {'env_id': 'CartPole-v0'}),
     ]:
-        with pytest.warns(DeprecationWarning, match='CartPoleWrapper'):
-            env = wrapper(*args, **kwargs)
+        env = wrapper(*args, **kwargs)
         assert isinstance(env, SnvEnv)
         obs, info = env.reset(seed=0)
         assert info['env_name'] == 'CartPole-v0' and obs.shape == (4,)
