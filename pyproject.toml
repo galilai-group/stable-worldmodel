@@ -25,6 +25,8 @@ dependencies = [
   "typer",
   "rich",
   "hydra-core",
+  "typing-extensions>=4.5",
+  "stable-envs @ git+https://github.com/galilai-group/stable-envs@91d3f66db0eea7b90265d702951c604a9805f279",
 ]
 
 [project.scripts]
@@ -50,6 +52,7 @@ data = [
 ]
 
 env = [
+    "stable-envs[pusht,navigation] @ git+https://github.com/galilai-group/stable-envs@91d3f66db0eea7b90265d702951c604a9805f279",
     "pygame",
     "pymunk",
     "shapely",
@@ -63,6 +66,25 @@ env = [
     "stable_baselines3>=2.0.0",
     "craftax>=1.5.0",
     "ale-py",
+]
+
+# Each stable-envs family extra that pins a MuJoCo line is an extra of its
+# own: fetch takes MuJoCo 3.11 (as env does, for gymnasium-robotics), dmc
+# and ogbench take 3.17. The two lines do not install together; see
+# [tool.uv] conflicts.
+fetch = [
+    "stable-envs[robotics] @ git+https://github.com/galilai-group/stable-envs@91d3f66db0eea7b90265d702951c604a9805f279",
+]
+dmc = [
+    "stable-envs[dmcontrol] @ git+https://github.com/galilai-group/stable-envs@91d3f66db0eea7b90265d702951c604a9805f279",
+]
+ogbench = [
+    "stable-envs[ogbench,ogbench-manipulation] @ git+https://github.com/galilai-group/stable-envs@91d3f66db0eea7b90265d702951c604a9805f279",
+]
+# swm/PFRocketLanding-v0 and its expert.
+rocket = [
+    "stable-envs[rocket] @ git+https://github.com/galilai-group/stable-envs@91d3f66db0eea7b90265d702951c604a9805f279",
+    "cvxpy",
 ]
 
 format = [
@@ -101,6 +123,23 @@ dev = [
 [build-system]
 requires = ["uv_build>=0.9.21,<0.10.0"]
 build-backend = "uv_build"
+
+# PyFlyt 0.29.0 declares numpy<2 but runs on numpy 2, as in stable-envs.
+# This replaces its metadata for uv only; pip still resolves numpy<2.
+[[tool.uv.dependency-metadata]]
+name = "pyflyt"
+version = "0.29.0"
+requires-dist = ["numba", "numpy", "scipy", "gymnasium", "pettingzoo", "pybullet", "pyyaml"]
+
+[tool.uv]
+conflicts = [
+    [{ extra = "env" }, { extra = "dmc" }],
+    [{ extra = "env" }, { extra = "ogbench" }],
+    [{ extra = "fetch" }, { extra = "dmc" }],
+    [{ extra = "fetch" }, { extra = "ogbench" }],
+    [{ extra = "all" }, { extra = "dmc" }],
+    [{ extra = "all" }, { extra = "ogbench" }],
+]
 
 [tool.uv.build-backend]
 module-root = "."

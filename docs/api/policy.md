@@ -65,6 +65,13 @@ policy = FeedForwardPolicy(
 !!! note "Protocol"
     All policies must implement the `get_action(obs, **kwargs)` method. The `World` class automatically calls `set_env()` when a policy is attached.
 
+!!! note "Env state"
+    A policy reads the state of every env with `policy.state`:
+
+    - `policy.state.agent.position` is a `(num_envs, ...)` tensor on the env device.
+    - `policy.state[i]` is env `i`, with NumPy values.
+    - `policy.state['a.b']` reads the dotted name `a.b`.
+
 !!! note "Planning with observation history"
     With `PlanConfig(history_len > 1)`, `WorldModelPolicy` keeps a per-env [`HistoryBuffer`](buffer.md) over its `history_keys` (default `('pixels',)`) plus the executed actions. At each replan the solver's info dict carries the frames at the last `history_len` block boundaries (`pixels` gains a real time dim) and the executed action blocks between them under `action_history` (solver space, one flattened block of `action_block` env actions per step). Candidates remain strictly future — see the [rollout contract](planning.md#the-rollout-contract). Markovian `Costable` models (TD-MPC2) only support the default `history_len=1`.
 

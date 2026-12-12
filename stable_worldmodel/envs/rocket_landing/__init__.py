@@ -1,8 +1,11 @@
-from .expert_policy import ExpertPolicy
-from .pyflyt_rocketlanding import RocketLandingEnv
+from stable_worldmodel.envs import lazy_exports
 
+__getattr__ = lazy_exports(
+    __name__,
+    {
+        'ExpertPolicy': 'expert_policy',
+        'RocketLandingEnv': 'pyflyt_rocketlanding',
+    },
+)
 
-__all__ = [
-    'RocketLandingEnv',
-    'ExpertPolicy',
-]
+__all__ = ['ExpertPolicy', 'RocketLandingEnv']
