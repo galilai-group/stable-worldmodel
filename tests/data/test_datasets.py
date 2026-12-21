@@ -973,6 +973,26 @@ def test_concat_dataset_loc(mock_dataset_a, mock_dataset_c):
     assert local_idx == 5
 
 
+def test_concat_dataset_repeated_boundaries():
+    """Empty datasets share boundaries. Clips belong to the next nonempty one."""
+    empty = MockDataset({'id': []}, length=0)
+    first = MockDataset({'id': [10, 11]}, length=2)
+    second = MockDataset({'id': [20, 21]}, length=2)
+    concat = ConcatDataset([empty, first, empty, second, empty])
+
+    assert concat._loc(0) == (1, 0)
+    assert concat._loc(2) == (3, 0)
+    assert concat._loc(-1) == (3, 1)
+    indices = [2, -4, 1, 2, -1]
+    assert [row['id'] for row in concat.__getitems__(indices)] == [
+        20,
+        10,
+        11,
+        20,
+        21,
+    ]
+
+
 def test_concat_dataset_load_chunk(mock_dataset_a, mock_dataset_c):
     """Test load_chunk delegates to first dataset."""
     concat = ConcatDataset([mock_dataset_a, mock_dataset_c])

@@ -11,7 +11,9 @@ This module is the cross-cutting layer:
 
 from __future__ import annotations
 
+from bisect import bisect_right
 from collections.abc import Callable
+from itertools import accumulate
 from typing import Any
 
 import numpy as np
@@ -293,7 +295,8 @@ class ConcatDataset:
         self.datasets = datasets
 
         lengths = [len(ds) for ds in datasets]
-        self._cum = np.cumsum([0] + lengths)
+        # Clip lookups are scalar, including each index in __getitems__.
+        self._cum = list(accumulate(lengths, initial=0))
 
         ep_counts = [len(ds.lengths) for ds in datasets]
         self._ep_cum = np.cumsum([0] + ep_counts)
@@ -358,7 +361,7 @@ class ConcatDataset:
     def _loc(self, idx: int) -> tuple[int, int]:
         if idx < 0:
             idx += len(self)
-        ds_idx = int(np.searchsorted(self._cum[1:], idx, side='right'))
+        ds_idx = bisect_right(self._cum, idx, lo=1) - 1
         local_idx = idx - self._cum[ds_idx]
         return ds_idx, local_idx
 
