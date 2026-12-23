@@ -14,8 +14,9 @@ import pytest
 import torch
 from torch import nn
 
-from stable_worldmodel.planning import ShootingCostEvaluator, GoalMSE
+from stable_worldmodel.planning import GoalMSE, ShootingCostEvaluator
 from stable_worldmodel.protocols import Dynamics
+from stable_worldmodel.wm.loss import VCReg
 from stable_worldmodel.wm.pldm.pldm import PLDM
 
 # CEM-like dimensions
@@ -38,6 +39,54 @@ def _make_action_candidates():
 def _bare_model():
     """Bypass PLDM.__init__; we only need the encode/rollout surface."""
     return object.__new__(PLDM)
+
+
+@pytest.mark.parametrize('shape', [(8, 3, 8), (3, 8, 8), (4, 2, 16)])
+def test_vcreg_matches_off_diagonal_covariances(shape):
+    """Check both axes after centering only over the batch."""
+    torch.manual_seed(0)
+    z = torch.randn(shape, dtype=torch.float64, requires_grad=True)
+    centered = z - z.mean(0, keepdim=True)
+    losses = VCReg(fast_cov_t=True)(z)
+    mask = ~torch.eye(shape[-1], dtype=torch.bool)
+    for key, x in [
+        ('cov_loss', centered.transpose(0, 1)),
+        ('cov_t_loss', centered),
+    ]:
+        cov = (x.mT @ x) / (x.size(1) - 1)
+        expected = cov[:, mask].square().mean()
+        torch.testing.assert_close(losses[key], expected)
+        actual_grad = torch.autograd.grad(losses[key], z, retain_graph=True)[0]
+        expected_grad = torch.autograd.grad(expected, z, retain_graph=True)[0]
+        torch.testing.assert_close(actual_grad, expected_grad)
+
+
+def test_vcreg_sparse_features_under_autocast():
+    """A single active feature has no off-diagonal covariance."""
+    torch.manual_seed(0)
+    z = torch.zeros(16, 4, 64, dtype=torch.bfloat16)
+    z[..., 0] = torch.randn(16, 4)
+    with torch.autocast('cpu', dtype=torch.bfloat16):
+        loss = VCReg(fast_cov_t=True)(z)['cov_t_loss']
+    assert 0 <= loss < 1e-8
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason='CUDA required')
+@pytest.mark.parametrize('t,d', [(3, 127), (4, 192), (8, 512)])
+def test_temporal_covariance_triton(t, d):
+    pytest.importorskip('triton')
+    torch.manual_seed(0)
+    z = torch.randn(16, t, d, device='cuda', requires_grad=True)
+    weights = torch.randn(16, device='cuda')
+    ref = VCReg()._temporal_cov_loss(z)
+    fast = VCReg(fast_cov_t=True)._temporal_cov_loss(z)
+    torch.testing.assert_close(fast, ref)
+    torch.testing.assert_close(
+        torch.autograd.grad(fast, z, weights)[0],
+        torch.autograd.grad(ref, z, weights)[0],
+        atol=1e-7,
+        rtol=1e-4,
+    )
 
 
 def test_pldm_satisfies_dynamics_protocol():

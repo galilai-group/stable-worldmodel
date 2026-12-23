@@ -168,7 +168,7 @@ def run(cfg):
     }
 
     losses = {
-        'pldm': PLDMLoss(),
+        'pldm': PLDMLoss(fast_cov_t=cfg.loss.cov_t.get('fast', False)),
         'path_straight': TemporalStraighteningLoss(),
     }
 
