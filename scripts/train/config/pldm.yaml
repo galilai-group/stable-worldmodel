@@ -112,6 +112,7 @@ loss:
     weight: 12.0
   cov_t:
     enabled: true
+    fast: false  # Optional short-sequence Gram / Triton computation
     weight: 0.0
   temp_align:
     enabled: true
