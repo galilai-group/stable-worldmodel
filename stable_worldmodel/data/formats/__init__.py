@@ -11,14 +11,38 @@ from __future__ import annotations
 
 import logging as _logging
 
+from ..format import FORMATS, _OPTIONAL_FORMAT_EXTRAS
+
+
+_IMPORT_ERRORS: dict[str, str] = {}
+
 
 def _try_import(modname: str) -> None:
     try:
         __import__(f'{__name__}.{modname}')
     except ImportError as exc:
+        _IMPORT_ERRORS[modname] = _import_error_detail(modname, exc)
         _logging.getLogger(__name__).debug(
             "format '%s' not registered: %s", modname, exc
         )
+
+
+def _import_error_detail(name: str, exc: ImportError) -> str:
+    extra = _OPTIONAL_FORMAT_EXTRAS.get(name)
+    if isinstance(exc, ModuleNotFoundError) and extra:
+        return f'{exc} (pip install "stable-worldmodel[{extra}]")'
+    return str(exc)
+
+
+def skipped_formats_hint() -> str:
+    lines = [
+        f'  {name}: {detail}'
+        for name, detail in _IMPORT_ERRORS.items()
+        if name not in FORMATS
+    ]
+    if not lines:
+        return ''
+    return '\nSkipped optional formats:\n' + '\n'.join(lines)
 
 
 # Lance needs lancedb + pyarrow from the ``[data]`` extra. Registered first to

@@ -86,6 +86,7 @@ def load_dataset(
         detect_format,
         get_format,
     )
+    from stable_worldmodel.data.formats import skipped_formats_hint
 
     name = str(name)
 
@@ -95,7 +96,9 @@ def load_dataset(
             for fmt in FORMATS.values():
                 if fmt.detect(name):
                     return fmt.open_reader(name, **kwargs)
-            raise ValueError(f'No format detected for {name!r}')
+            raise ValueError(
+                f'No format detected for {name!r}' + skipped_formats_hint()
+            )
         return get_format(format).open_reader(name, **kwargs)
 
     datasets_dir = get_cache_dir(cache_dir, sub_folder='datasets')
@@ -109,6 +112,7 @@ def load_dataset(
     if fmt is None:
         raise ValueError(
             f'No format detected for {path!r}; pass format= explicitly.'
+            + skipped_formats_hint()
         )
     return fmt.open_reader(path, **kwargs)
 
