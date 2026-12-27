@@ -153,6 +153,20 @@ def test_rollout_rejects_multiframe_pixels_without_action_history():
         model.rollout(info, torch.randn(RB, RS, 4, RA))
 
 
+def test_rollout_rescores_one_candidate_at_the_same_step():
+    model = _toy_model()
+    info = _rollout_info(n_obs=1)
+    single = {key: value[:, :1] for key, value in info.items()}
+    candidates = torch.randn(RB, RS, 4, RA)
+
+    batch = model.rollout(info, candidates)
+    rescored = model.rollout(single, candidates[:, :1])
+
+    torch.testing.assert_close(
+        rescored['predicted_emb'], batch['predicted_emb'][:, :1]
+    )
+
+
 def test_cache_reused_within_step_with_history():
     """The (id, step_idx) context-encoding cache stays valid under n>1:
     two rollouts at the same step encode pixels exactly once."""
