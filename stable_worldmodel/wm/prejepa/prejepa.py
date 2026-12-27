@@ -251,9 +251,11 @@ class PreJEPA(torch.nn.Module):
         act_0 = torch.cat([act_past, action_sequence[:, :, :1]], dim=2)
         info['action'] = act_0
 
-        # check if we have already computed the initial embedding for this state
+        # The cached context is already expanded over action candidates.
+        n_candidates = action_sequence.size(1)
         if (
             hasattr(self, '_init_cached_info')
+            and self._init_cached_info['emb'].size(1) == n_candidates
             and torch.equal(self._init_cached_info['id'], info['id'][:, 0])
             and torch.equal(
                 self._init_cached_info['step_idx'], info['step_idx'][:, 0]
@@ -282,7 +284,7 @@ class PreJEPA(torch.nn.Module):
                 .unsqueeze(1)
                 .expand(
                     -1,
-                    action_sequence.shape[1],
+                    n_candidates,
                     *([-1] * (init_info_dict['emb'].ndim - 1)),
                 )
                 .clone()
@@ -292,7 +294,7 @@ class PreJEPA(torch.nn.Module):
                 .unsqueeze(1)
                 .expand(
                     -1,
-                    action_sequence.shape[1],
+                    n_candidates,
                     *([-1] * (init_info_dict['pixels_emb'].ndim - 1)),
                 )
             )
@@ -303,7 +305,7 @@ class PreJEPA(torch.nn.Module):
                     .unsqueeze(1)
                     .expand(
                         -1,
-                        action_sequence.shape[1],
+                        n_candidates,
                         *([-1] * (init_info_dict[f'{key}_emb'].ndim - 1)),
                     )
                 )
