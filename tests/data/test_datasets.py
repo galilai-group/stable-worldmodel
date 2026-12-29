@@ -823,6 +823,29 @@ def test_merge_dataset_load_chunk_merges_all_datasets(
     assert 'audio' in chunk[0]
 
 
+def test_merge_dataset_load_chunk_uses_column_owners(
+    mock_dataset_a, mock_dataset_b
+):
+    """load_chunk takes each column from the dataset that contributes it, like
+    __getitem__: the first dataset on a name collision, and nothing that
+    keys_from_dataset leaves out."""
+    episodes_idx, start, end = np.array([0]), np.array([0]), np.array([5])
+
+    merged = MergeDataset([mock_dataset_a, mock_dataset_b])
+    chunk = merged.load_chunk(episodes_idx, start, end)[0]
+    for col in ('action', 'observation'):  # in both datasets: the first wins
+        assert torch.equal(chunk[col], mock_dataset_a._data[col][0:5])
+        assert torch.equal(chunk[col][0], merged[0][col])
+
+    explicit = MergeDataset(
+        [mock_dataset_a, mock_dataset_b],
+        keys_from_dataset=[['pixels', 'action'], ['audio']],
+    )
+    chunk = explicit.load_chunk(episodes_idx, start, end)[0]
+    assert set(chunk) == {'pixels', 'action', 'audio'}
+    assert torch.equal(chunk['action'], mock_dataset_a._data['action'][0:5])
+
+
 def test_merge_dataset_get_col_data(mock_dataset_a, mock_dataset_b):
     """Test get_col_data method."""
     merged = MergeDataset(

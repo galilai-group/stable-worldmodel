@@ -249,15 +249,18 @@ class MergeDataset:
     def load_chunk(
         self, episodes_idx: np.ndarray, start: np.ndarray, end: np.ndarray
     ) -> list[dict]:
-        """Load slices from every dataset and merge them column-wise."""
+        """Load slices from every dataset and merge them column-wise, each
+        column from the dataset that contributes it (as ``__getitem__``)."""
         all_chunks = [
             ds.load_chunk(episodes_idx, start, end) for ds in self.datasets
         ]
         merged = []
         for items in zip(*all_chunks):
             combined = {}
-            for item in items:
-                combined.update(item)
+            for item, keys in zip(items, self.keys_map):
+                for k in keys:
+                    if k in item:
+                        combined[k] = item[k]
             merged.append(combined)
         return merged
 
